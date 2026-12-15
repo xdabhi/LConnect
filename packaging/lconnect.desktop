@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=LConnect
+GenericName=Lian Li control
+Comment=Fans, AIO LCD, 8.8" screen and RGB lighting
+Exec=lconnect-gui
+Icon=lconnect
+Categories=Settings;HardwareSettings;
+Keywords=lian li;fan;rgb;lcd;aio;openrgb;

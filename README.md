@@ -1,1 +1,123 @@
 # LConnect
+
+A Linux replacement for Lian Li **L-Connect 3**. It controls:
+
+- **Wireless UNI FANs** (CL, SL, TL, SL-INF and others) through the L-Wireless TX/RX dongles. It sets fan curves and fixed speeds and uploads RGB effects.
+- The **HydroShift II LCD** AIO: it controls the pump and fans, reads the coolant temperature, drives the 480×480 LCD and lights the pump ring.
+- The **8.8" Universal Screen** (1920×480) and its ARGB frame.
+- **Everything else RGB** (RAM, motherboard, GPU, keyboard, mouse, etc.) through the [OpenRGB](https://openrgb.org) SDK server. One effect can sync your whole PC.
+
+It has three parts: a background daemon that owns the USB devices, a Qt control panel and a `lconnect` CLI. It's packaged as a Nix flake with a NixOS module and comes with an installer for every other distro.
+
+> **Status: early, and not yet tested on real hardware.** The USB protocols come from the reverse-engineering work in
+> [sgtaziz/lian-li-linux](https://github.com/sgtaziz/lian-li-linux) (MIT). Unit tests cover the wire formats against that work and the real tinyuz decoder.
+> Please open an issue with the output of `lconnect diag` if something misbehaves.
+
+## Features
+
+| | |
+|---|---|
+| Fans | Per-group curves (CPU, GPU, coolant or any hwmon sensor), fixed speed, or hardware default. Temperature smoothing; fans go to 100 % if a sensor fails |
+| Pump | Curve or fixed speed, mapped onto the HydroShift II's RPM tables (Circle 1600–2500 rpm, Square 1600–3200 rpm) |
+| LCDs | Sensor dashboard, clock, image, animated GIF, video (ffmpeg) and text. Rotation, brightness and colours are configurable |
+| RGB | Static, breathing, colour cycle, rainbow, rainbow wave, spin, meteor, wave, twinkle and gradient. Effects can be global or per device. Wireless fans play the effect loop on their own once it's uploaded |
+| OpenRGB | Every OpenRGB device appears in the Lighting page and can follow the global effect |
+
+## Install
+
+### NixOS (flake)
+
+```nix
+# flake.nix
+{
+  inputs.lconnect.url = "github:xdabhi/LConnect";
+
+  outputs = { nixpkgs, lconnect, ... }: {
+    nixosConfigurations.myhost = nixpkgs.lib.nixosSystem {
+      system = "x86_64-linux";
+      modules = [
+        lconnect.nixosModules.default
+        {
+          services.lconnect = {
+            enable = true;
+            user = "yourname";   # daemon runs as you and reads ~/.config/lconnect
+            openrgb = true;      # also enables services.hardware.openrgb
+          };
+        }
+      ];
+    };
+  };
+}
+```
+
+After `nixos-rebuild switch`, log out and back in once so the new `lconnect` group applies. Then open **LConnect** from your menu or run `lconnect-gui`.
+The daemon is a system service, so fan control starts at boot. To try the app without installing it, run `nix run github:xdabhi/LConnect`.
+
+### Any other distro
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/xdabhi/LConnect/main/install.sh | bash
+```
+
+The script:
+
+- installs the app into a private venv (`~/.local/share/lconnect`)
+- adds the udev rules and an `lconnect` group (this part uses sudo)
+- enables a systemd user service, and can optionally start it at boot with lingering
+
+It needs Python ≥ 3.10, git and libusb. ffmpeg is optional and only needed for video. To remove the app, run `install.sh --uninstall`.
+
+To install manually, run `pip install "lconnect[gui] @ git+https://github.com/xdabhi/LConnect"`. Then copy `packaging/udev/60-lconnect.rules` to `/etc/udev/rules.d/` and run `lconnect daemon`.
+
+## First-time hardware notes
+
+- **Wireless fans must be bound to your dongle once in L-Connect 3** (Windows, or a Windows VM with both dongles passed through). LConnect doesn't do pairing yet. Fans bound to a different dongle show up in the Overview page as "bound to another dongle".
+- **HydroShift II LCD-C bound wirelessly:** the daemon drives the pump, fans and ring over RF, and the LCD is still fed over its USB cable. When the AIO isn't bound, everything goes over USB.
+- **Close other software that grabs the devices.** That includes OpenRGB's own Lian Li controllers: disable them in OpenRGB → Settings → Supported devices. A device can only be claimed by one program at a time.
+- If a panel was switched to **desktop (virtual monitor) mode** in L-Connect, power-cycle it to return to normal mode.
+
+## Using it
+
+The GUI has five pages: **Overview** (sensors and devices), **Cooling** (modes and a drag-and-drop curve editor), **Lighting** (effects with a live preview), **Screens** (LCD content with a preview) and **Settings** (OpenRGB and temperature sources).
+
+The CLI talks to the same daemon:
+
+```sh
+lconnect status                          # devices, RPMs, temperatures
+lconnect fan all Balanced                # use a curve on every fan group
+lconnect fan <id> 60                     # fixed 60 %
+lconnect fan <aio-id> 90 --pump          # pump speed
+lconnect light all rainbow_wave -s 40
+lconnect light <id> static -c '#00e5ff'
+lconnect screen <lcd-id> gif ~/Pictures/loop.gif
+lconnect screen <lcd-id> sensors
+lconnect diag --test-pattern             # probe hardware directly (stop the daemon first)
+```
+
+Config lives in `~/.config/lconnect/config.json` and is plain JSON. The daemon reloads it on `SIGHUP`.
+
+## How it works
+
+```
+lconnect-gui / lconnect CLI ──JSON over a Unix socket──▶ lconnect daemon
+                                                       ├─ wireless.py  TX/RX dongles (RF frames, discovery, PWM, RGB loops)
+                                                       ├─ lcd.py       HydroShift II / 8.8" panels (DES-wrapped JPEG frames, 0xFA/0xFB pump control)
+                                                       ├─ led_ring.py  8.8" ARGB frame
+                                                       ├─ openrgb_bridge.py  OpenRGB SDK client
+                                                       └─ sensors, curves, effects, LCD renderer
+```
+
+RGB animations sent to wireless fans are compressed with a pure-Python [tinyuz](https://github.com/sisong/tinyuz) encoder (`lconnect/proto/tinyuz.py`). The tests check it against the upstream encoder's output.
+
+## Development
+
+```sh
+nix develop          # or: pip install -e ".[gui,test]"
+pytest -q
+python -m lconnect daemon -v
+```
+
+## Credits and license
+
+MIT. The protocol knowledge comes from [sgtaziz/lian-li-linux](https://github.com/sgtaziz/lian-li-linux) (MIT). The tinyuz format is by housisong (MIT).
+LConnect isn't affiliated with Lian Li Industrial Co., Ltd.

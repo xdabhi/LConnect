@@ -1,0 +1,258 @@
+"""Custom Qt widgets: fan curve editor, LED preview strip, color buttons, cards."""
+
+from __future__ import annotations
+
+import time
+
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPainterPath, QPen
+from PySide6.QtWidgets import (
+    QColorDialog,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QSizePolicy,
+    QVBoxLayout,
+    QWidget,
+)
+
+from .. import effects
+
+ACCENT = QColor("#00d1ff")
+
+
+class CurveEditor(QWidget):
+    """Drag points to edit a temperature -> duty curve.
+
+    Double-click empty space to add a point, right-click a point to remove it.
+    """
+
+    changed = Signal(list)
+
+    T_MIN, T_MAX = 20.0, 100.0
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.points: list[list[float]] = [[30, 30], [60, 60], [80, 100]]
+        self.current: float | None = None
+        self.unit = "°C"
+        self._drag: int | None = None
+        self.setMinimumHeight(260)
+        self.setMouseTracking(True)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+
+    def set_points(self, pts: list[list[float]]) -> None:
+        self.points = sorted([list(map(float, p)) for p in pts]) or [[30, 30], [80, 100]]
+        self.update()
+
+    def set_current(self, temp: float | None) -> None:
+        self.current = temp
+        self.update()
+
+    # geometry
+    def _area(self) -> QRectF:
+        return QRectF(48, 14, self.width() - 64, self.height() - 46)
+
+    def _to_px(self, t: float, d: float) -> QPointF:
+        a = self._area()
+        x = a.left() + (t - self.T_MIN) / (self.T_MAX - self.T_MIN) * a.width()
+        y = a.bottom() - d / 100 * a.height()
+        return QPointF(x, y)
+
+    def _from_px(self, p: QPointF) -> tuple[float, float]:
+        a = self._area()
+        t = self.T_MIN + (p.x() - a.left()) / a.width() * (self.T_MAX - self.T_MIN)
+        d = (a.bottom() - p.y()) / a.height() * 100
+        return round(max(self.T_MIN, min(self.T_MAX, t))), round(max(0, min(100, d)))
+
+    def _hit(self, pos) -> int | None:
+        for i, (t, d) in enumerate(self.points):
+            if (self._to_px(t, d) - QPointF(pos)).manhattanLength() < 14:
+                return i
+        return None
+
+    def paintEvent(self, _ev) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        a = self._area()
+        p.fillRect(self.rect(), QColor("#11151c"))
+        grid = QPen(QColor("#2a313d"), 1)
+        p.setFont(QFont(self.font().family(), 8))
+        for d in range(0, 101, 20):
+            pt = self._to_px(self.T_MIN, d)
+            p.setPen(grid)
+            p.drawLine(QPointF(a.left(), pt.y()), QPointF(a.right(), pt.y()))
+            p.setPen(QColor("#8892a0"))
+            p.drawText(QRectF(0, pt.y() - 8, 42, 16), Qt.AlignRight | Qt.AlignVCenter, f"{d}%")
+        for t in range(int(self.T_MIN), int(self.T_MAX) + 1, 10):
+            pt = self._to_px(t, 0)
+            p.setPen(grid)
+            p.drawLine(QPointF(pt.x(), a.top()), QPointF(pt.x(), a.bottom()))
+            p.setPen(QColor("#8892a0"))
+            p.drawText(QRectF(pt.x() - 20, a.bottom() + 4, 40, 16), Qt.AlignCenter, f"{t}{self.unit}")
+        pts = sorted(self.points)
+        path = QPainterPath(self._to_px(self.T_MIN, pts[0][1]))
+        for t, d in pts:
+            path.lineTo(self._to_px(t, d))
+        path.lineTo(self._to_px(self.T_MAX, pts[-1][1]))
+        fill = QPainterPath(path)
+        fill.lineTo(self._to_px(self.T_MAX, 0))
+        fill.lineTo(self._to_px(self.T_MIN, 0))
+        c = QColor(ACCENT)
+        c.setAlpha(40)
+        p.fillPath(fill, c)
+        p.setPen(QPen(ACCENT, 2.5))
+        p.drawPath(path)
+        p.setBrush(QBrush(QColor("#ffffff")))
+        p.setPen(QPen(ACCENT, 2))
+        for t, d in pts:
+            p.drawEllipse(self._to_px(t, d), 6, 6)
+        if self.current is not None:
+            from ..config import interpolate
+
+            x = self._to_px(max(self.T_MIN, min(self.T_MAX, self.current)), 0).x()
+            p.setPen(QPen(QColor("#ff9f43"), 1.5, Qt.DashLine))
+            p.drawLine(QPointF(x, a.top()), QPointF(x, a.bottom()))
+            duty = interpolate(pts, self.current)
+            p.setPen(QColor("#ff9f43"))
+            p.drawText(QRectF(x + 6, a.top(), 140, 16), Qt.AlignLeft, f"{self.current:.0f}{self.unit} → {duty:.0f}%")
+        p.end()
+
+    def mousePressEvent(self, ev) -> None:
+        i = self._hit(ev.position())
+        if ev.button() == Qt.RightButton and i is not None and len(self.points) > 2:
+            self.points.pop(i)
+            self._emit()
+        elif ev.button() == Qt.LeftButton:
+            self._drag = i
+
+    def mouseDoubleClickEvent(self, ev) -> None:
+        if self._hit(ev.position()) is None:
+            self.points.append(list(self._from_px(ev.position())))
+            self._emit()
+
+    def mouseMoveEvent(self, ev) -> None:
+        if self._drag is not None:
+            self.points[self._drag] = list(self._from_px(ev.position()))
+            self.update()
+        else:
+            self.setCursor(Qt.PointingHandCursor if self._hit(ev.position()) is not None else Qt.ArrowCursor)
+
+    def mouseReleaseEvent(self, _ev) -> None:
+        if self._drag is not None:
+            self._drag = None
+            self._emit()
+
+    def _emit(self) -> None:
+        self.points.sort()
+        self.update()
+        self.changed.emit([list(p) for p in self.points])
+
+
+class LedPreview(QWidget):
+    """Animated preview of an effect spec on a device's LED zones (drawn as rings)."""
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.spec: dict = {"effect": "rainbow"}
+        self.zones: list[int] = [24, 24, 24]
+        self.setMinimumHeight(140)
+        self._t0 = time.monotonic()
+        self._timer = QTimer(self)
+        self._timer.timeout.connect(self.update)
+        self._timer.start(40)
+
+    def set(self, spec: dict, zones: list[int]) -> None:
+        self.spec, self.zones = spec, zones or [24]
+        self.update()
+
+    def paintEvent(self, _ev) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.fillRect(self.rect(), QColor("#0b0e13"))
+        colors = effects.frame(self.spec, time.monotonic() - self._t0, self.zones)
+        zones = self.zones[:8]
+        n = len(zones)
+        size = min(self.height() - 20, (self.width() - 20) / max(1, n) - 10)
+        if size <= 10:
+            return
+        idx = 0
+        import math
+
+        for zi, count in enumerate(zones):
+            cx = 10 + (self.width() - 20) / n * (zi + 0.5)
+            cy = self.height() / 2
+            r = size / 2 - 6
+            if count > 40 and n == 1:  # long strip
+                w = self.width() - 40
+                for i in range(count):
+                    c = colors[idx + i]
+                    p.setBrush(QColor(*c))
+                    p.setPen(Qt.NoPen)
+                    p.drawRoundedRect(QRectF(20 + i * w / count, cy - 12, max(2, w / count - 2), 24), 2, 2)
+            else:
+                for i in range(count):
+                    a = 2 * math.pi * i / count - math.pi / 2
+                    c = colors[idx + i]
+                    p.setBrush(QColor(*c))
+                    p.setPen(Qt.NoPen)
+                    p.drawEllipse(QPointF(cx + r * math.cos(a), cy + r * math.sin(a)), max(3, size / 22), max(3, size / 22))
+            idx += count
+        p.end()
+
+
+class ColorButton(QPushButton):
+    changed = Signal(str)
+
+    def __init__(self, color: str = "#ff0000", parent=None) -> None:
+        super().__init__(parent)
+        self.setFixedSize(36, 28)
+        self.set_color(color)
+        self.clicked.connect(self._pick)
+
+    def set_color(self, color: str) -> None:
+        self.color = color
+        self.setStyleSheet(f"background:{color}; border:2px solid #3a4250; border-radius:6px;")
+
+    def _pick(self) -> None:
+        c = QColorDialog.getColor(QColor(self.color), self, "Pick a colour")
+        if c.isValid():
+            self.set_color(c.name())
+            self.changed.emit(c.name())
+
+
+class Card(QFrame):
+    def __init__(self, title: str, parent=None) -> None:
+        super().__init__(parent)
+        self.setObjectName("card")
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(16, 12, 16, 12)
+        self.title = QLabel(title)
+        self.title.setObjectName("cardTitle")
+        lay.addWidget(self.title)
+        self.body = QVBoxLayout()
+        lay.addLayout(self.body)
+
+
+class StatTile(QFrame):
+    def __init__(self, label: str, unit: str = "", parent=None) -> None:
+        super().__init__(parent)
+        self.setObjectName("tile")
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(14, 10, 14, 10)
+        self.label = QLabel(label.upper())
+        self.label.setObjectName("tileLabel")
+        row = QHBoxLayout()
+        self.value = QLabel("--")
+        self.value.setObjectName("tileValue")
+        self.unit = QLabel(unit)
+        self.unit.setObjectName("tileUnit")
+        row.addWidget(self.value)
+        row.addWidget(self.unit, alignment=Qt.AlignBottom)
+        row.addStretch()
+        lay.addWidget(self.label)
+        lay.addLayout(row)
+
+    def set(self, v: float | None, fmt: str = "{:.0f}") -> None:
+        self.value.setText("--" if v is None else fmt.format(v))

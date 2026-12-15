@@ -1,0 +1,12 @@
+# LConnect: give logged-in users (uaccess) and the "lconnect" group access to Lian Li devices.
+# Wireless TX/RX dongles (V1 and V2)
+SUBSYSTEM=="usb", ATTRS{idVendor}=="0416", ATTRS{idProduct}=="8040", MODE="0660", GROUP="lconnect", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTRS{idVendor}=="0416", ATTRS{idProduct}=="8041", MODE="0660", GROUP="lconnect", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="e304", MODE="0660", GROUP="lconnect", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="e305", MODE="0660", GROUP="lconnect", TAG+="uaccess"
+# HydroShift II LCD (Circle / Square) and 8.8" Universal Screen
+SUBSYSTEM=="usb", ATTRS{idVendor}=="1cbe", ATTRS{idProduct}=="a021", MODE="0660", GROUP="lconnect", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTRS{idVendor}=="1cbe", ATTRS{idProduct}=="a034", MODE="0660", GROUP="lconnect", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTRS{idVendor}=="1cbe", ATTRS{idProduct}=="a088", MODE="0660", GROUP="lconnect", TAG+="uaccess"
+# 8.8" Universal Screen ARGB frame
+SUBSYSTEM=="usb", ATTRS{idVendor}=="0416", ATTRS{idProduct}=="8050", MODE="0660", GROUP="lconnect", TAG+="uaccess"

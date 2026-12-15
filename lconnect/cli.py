@@ -1,0 +1,236 @@
+"""Command line interface: ``lconnect <command>``."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import sys
+from pathlib import Path
+
+from . import __version__
+from . import config as cfgmod
+from .effects import EFFECTS
+from .ipc import DaemonNotRunning, IpcClient
+from .render import MODES
+
+
+def _client() -> IpcClient:
+    return IpcClient()
+
+
+def _resolve_targets(devices: list[dict], target: str, types: set[str]) -> list[str]:
+    if target in ("all", "*"):
+        return [d["id"] for d in devices if d["type"] in types]
+    matches = [d["id"] for d in devices if d["id"] == target or d["id"].startswith(target) or d.get("display", "").lower() == target.lower()]
+    if not matches:
+        raise SystemExit(f"no device matches {target!r}; see `lconnect status`")
+    return matches
+
+
+def _update_config(mutator) -> None:
+    c = _client()
+    cfg = c.call("get_config")["config"]
+    devices = c.call("status")["devices"]
+    mutator(cfg, devices)
+    c.call("set_config", config=cfg)
+
+
+def cmd_daemon(args) -> None:
+    from .service import Service
+
+    Service(args.config).run()
+
+
+def cmd_gui(args) -> None:
+    from .gui.app import main
+
+    main()
+
+
+def cmd_status(args) -> None:
+    st = _client().call("status")
+    if args.json:
+        print(json.dumps(st, indent=2, default=str))
+        return
+    v = st["values"]
+    print("Sensors: " + ", ".join(f"{k}={v[k]:.0f}" for k in v if v[k] is not None))
+    w = st["wireless"]
+    if w["present"]:
+        print(f"Wireless dongle: master {w['master']} channel {w['channel']}")
+        for u in w["unbound"]:
+            print(f"  (not bound to this dongle) {u['name']} {u['id']}")
+    else:
+        print("Wireless dongle: not found")
+    print(f"OpenRGB: {'connected' if st['openrgb']['connected'] else st['openrgb']['error'] or 'disabled'}")
+    print("Devices:")
+    for d in st["devices"]:
+        extra = []
+        if d.get("fan_rpm"):
+            extra.append("fans " + "/".join(str(r) for r in d["fan_rpm"]) + " rpm")
+        if d.get("pump_rpm"):
+            extra.append(f"pump {d['pump_rpm']} rpm")
+        if d.get("coolant_temp"):
+            extra.append(f"liquid {d['coolant_temp']}°C")
+        if d["type"] == "lcd":
+            extra.append(f"{d['width']}x{d['height']} {d.get('fps', 0)} fps")
+        print(f"  [{d['type']:8}] {d['display']:<36} {d['id']}  {'  '.join(extra)}")
+    for k, e in st["errors"].items():
+        print(f"  ! {e}")
+
+
+def cmd_fan(args) -> None:
+    def mut(cfg, devices):
+        for dev_id in _resolve_targets(devices, args.target, {"wireless", "lcd"}):
+            c = cfg.setdefault("cooling", {}).setdefault(dev_id, {})
+            key = c.setdefault("pump", {}) if args.pump else c
+            if args.value == "hardware":
+                key["mode"] = "hardware"
+            elif args.value in cfg["curves"]:
+                key.update(mode="curve", curve=args.value)
+            else:
+                key.update(mode="fixed", percent=max(0, min(100, int(args.value))))
+    _update_config(mut)
+
+
+def cmd_light(args) -> None:
+    spec = {"effect": args.effect, "colors": args.color or ["#ff0000"], "speed": args.speed, "brightness": args.brightness, "direction": args.direction}
+
+    def mut(cfg, devices):
+        light = cfg.setdefault("lighting", {})
+        if args.target in ("all", "*"):
+            light.clear()
+            light["*"] = spec
+        else:
+            for dev_id in _resolve_targets(devices, args.target, {"wireless", "lcd", "ledring", "openrgb"}):
+                light[dev_id] = spec
+    _update_config(mut)
+
+
+def cmd_screen(args) -> None:
+    def mut(cfg, devices):
+        for dev_id in _resolve_targets(devices, args.target, {"lcd"}):
+            s = cfg.setdefault("screens", {}).setdefault(dev_id, {})
+            s["mode"] = args.mode
+            if args.path:
+                s["path"] = args.path
+            if args.text:
+                s["text"] = args.text
+            for k in ("brightness", "rotation", "fps"):
+                if getattr(args, k) is not None:
+                    s[k] = getattr(args, k)
+    _update_config(mut)
+
+
+def cmd_config(args) -> None:
+    if args.action == "path":
+        print(cfgmod.config_path())
+    else:
+        print(json.dumps(cfgmod.load(), indent=2))
+
+
+def cmd_diag(args) -> None:
+    """Talk to the hardware directly (stop the daemon first)."""
+    from . import ids
+    from .devices.wireless import WirelessController, mac_str
+    from .usbio import find_all, locate
+
+    print("Known Lian Li USB devices:")
+    all_ids = ids.TX_IDS + ids.RX_IDS + list(ids.LCD_MODELS) + [ids.US88_LED_ID] + list(ids.DESKTOP_MODE_IDS)
+    for dev in find_all(all_ids):
+        loc = locate(dev)
+        print(f"  {loc.vid:04x}:{loc.pid:04x} bus {loc.bus} port {'.'.join(map(str, loc.port_path))} serial {loc.serial}")
+    if WirelessController.present():
+        w = WirelessController()
+        try:
+            w.open()
+            print(f"Wireless master {mac_str(w.master_mac)} channel {w.channel}")
+            w.poll()
+            for d in list(w.devices.values()) + list(w.others.values()):
+                bound = "bound" if d.master_mac == w.master_mac else f"master {mac_str(d.master_mac)}"
+                print(f"  {d.info.name:<34} {d.id} rx={d.rx_type} ch={d.channel} fans={d.fan_count} rpm={d.fan_rpms} pwm={d.current_pwm} types={d.fan_types.hex()} {bound}")
+        finally:
+            w.close()
+    from .devices.lcd import HydroShift2, LcdPanel
+
+    for vidpid, model in ids.LCD_MODELS.items():
+        for dev in find_all([vidpid]):
+            p = (HydroShift2 if model.is_aio else LcdPanel)(dev, model)
+            try:
+                p.initialize()
+                print(f"{model.name}: firmware {p.firmware}")
+                if isinstance(p, HydroShift2):
+                    t = p.telemetry()
+                    print(f"  coolant {t.coolant_temp if t else '?'}°C pump {t.pump_rpm if t else '?'} rpm fans {t.fan_rpm if t else '?'}")
+                if args.test_pattern:
+                    from PIL import Image, ImageDraw
+
+                    img = Image.new("RGB", (model.width, model.height), (20, 20, 40))
+                    d = ImageDraw.Draw(img)
+                    d.rectangle((10, 10, model.width - 10, model.height - 10), outline=(0, 200, 255), width=8)
+                    d.line((0, 0, model.width, model.height), fill=(255, 80, 0), width=6)
+                    p.push_image(img)
+                    print("  test pattern sent")
+            finally:
+                p.close()
+
+
+def main(argv: list[str] | None = None) -> None:
+    ap = argparse.ArgumentParser(prog="lconnect", description="Lian Li fan, AIO LCD, screen and RGB control for Linux")
+    ap.add_argument("--version", action="version", version=f"lconnect {__version__}")
+    ap.add_argument("-v", "--verbose", action="count", default=0)
+    sub = ap.add_subparsers(dest="command")
+
+    p = sub.add_parser("daemon", help="run the background service")
+    p.add_argument("--config", type=Path, default=None)
+    p.set_defaults(fn=cmd_daemon)
+
+    sub.add_parser("gui", help="open the control panel").set_defaults(fn=cmd_gui)
+
+    p = sub.add_parser("status", help="show devices and sensors")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(fn=cmd_status)
+
+    p = sub.add_parser("fan", help="set fan (or --pump) speed: percent, curve name or 'hardware'")
+    p.add_argument("target", help="device id/name or 'all'")
+    p.add_argument("value")
+    p.add_argument("--pump", action="store_true", help="set the AIO pump instead of the fans")
+    p.set_defaults(fn=cmd_fan)
+
+    p = sub.add_parser("light", help="set an RGB effect")
+    p.add_argument("target", help="device id/name or 'all'")
+    p.add_argument("effect", choices=sorted(EFFECTS) + ["none"])
+    p.add_argument("-c", "--color", action="append", help="#rrggbb, repeatable")
+    p.add_argument("-s", "--speed", type=int, default=50)
+    p.add_argument("-b", "--brightness", type=int, default=100)
+    p.add_argument("-d", "--direction", choices=["cw", "ccw"], default="cw")
+    p.set_defaults(fn=cmd_light)
+
+    p = sub.add_parser("screen", help="choose what an LCD shows")
+    p.add_argument("target", help="device id/name or 'all'")
+    p.add_argument("mode", choices=sorted(MODES))
+    p.add_argument("path", nargs="?")
+    p.add_argument("--text")
+    p.add_argument("--brightness", type=int)
+    p.add_argument("--rotation", type=int, choices=[0, 90, 180, 270])
+    p.add_argument("--fps", type=int)
+    p.set_defaults(fn=cmd_screen)
+
+    p = sub.add_parser("config", help="print the config file path or contents")
+    p.add_argument("action", choices=["path", "show"])
+    p.set_defaults(fn=cmd_config)
+
+    p = sub.add_parser("diag", help="probe hardware directly (stop the daemon first)")
+    p.add_argument("--test-pattern", action="store_true", help="draw a test pattern on each LCD")
+    p.set_defaults(fn=cmd_diag)
+
+    args = ap.parse_args(argv)
+    level = logging.WARNING - 10 * args.verbose if args.command != "daemon" else logging.INFO - 10 * args.verbose
+    logging.basicConfig(level=max(logging.DEBUG, level), format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    if not getattr(args, "fn", None):
+        ap.print_help()
+        return
+    try:
+        args.fn(args)
+    except DaemonNotRunning as exc:
+        sys.exit(f"{exc}\nStart it with: systemctl --user start lconnect   (or: lconnect daemon)")

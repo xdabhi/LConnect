@@ -1,0 +1,12 @@
+[Unit]
+Description=LConnect - Lian Li fan, LCD and RGB control
+After=graphical-session-pre.target
+
+[Service]
+Type=simple
+ExecStart=@BIN@ daemon
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target
