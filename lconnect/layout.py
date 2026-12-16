@@ -210,6 +210,39 @@ class _Ctx:
         self.font = str(spec.get("font") or "")
 
 
+# Rings, bar ends and clock hands are drawn on a canvas this many times larger
+# and shrunk onto the overlay, so their edges get soft (anti-aliased) pixels
+# like the Windows app instead of hard stair steps.
+SMOOTH = 4
+
+
+def _smooth(d, box, paint):
+    """Run paint(draw, scale, x0, y0) on a SMOOTH-times canvas covering box, then
+    shrink it and blend it into the image behind d.  paint draws in canvas
+    pixels: a point (x, y) of the overlay is ((x - x0) * scale, (y - y0) * scale)."""
+    target = getattr(d, "_image", None)
+    s = SMOOTH
+    if target is None or s <= 1:  # no image to blend into: draw as before
+        paint(d, 1, 0, 0)
+        return
+    x0, y0 = int(math.floor(box[0])) - 1, int(math.floor(box[1])) - 1
+    x1, y1 = int(math.ceil(box[2])) + 2, int(math.ceil(box[3])) + 2
+    w, h = x1 - x0, y1 - y0
+    if w <= 0 or h <= 0:
+        return
+    layer = Image.new("RGBA", (w * s, h * s), (0, 0, 0, 0))
+    paint(ImageDraw.Draw(layer), s, x0, y0)
+    # shrink with premultiplied alpha so edges don't pick up a dark fringe
+    layer = layer.convert("RGBa").reduce(s).convert("RGBA")
+    # keep only the part that lands on the screen
+    cx0, cy0 = max(0, x0), max(0, y0)
+    cx1, cy1 = min(target.width, x1), min(target.height, y1)
+    if cx1 <= cx0 or cy1 <= cy0:
+        return
+    part = layer.crop((cx0 - x0, cy0 - y0, cx1 - x0, cy1 - y0))
+    target.alpha_composite(part, (cx0, cy0))
+
+
 def _text_op(xy, text, fnt, fill, anchor, m):
     stroke = max(1, round(fnt.size * 0.045)) if m["shadow"] else 0
     shadow = _color(m["shadow_color"], "#000000")
@@ -252,12 +285,14 @@ def _draw_gauge(m, ctx):
     ops = []
 
     def ring(d, ox, oy):
-        box = (ox, oy, ox + D - 1, oy + D - 1)
-        if m["shadow"]:
-            d.arc(box, 135, 405, fill=_color(m["shadow_color"], "#000000"), width=width + 4)
-        d.arc(box, 135, 405, fill=track, width=width)
-        if frac > 0:
-            d.arc(box, 135, 135 + 270 * frac, fill=accent, width=width)
+        def paint(dd, s, x0, y0):
+            box = ((ox - x0) * s, (oy - y0) * s, (ox - x0 + D) * s - 1, (oy - y0 + D) * s - 1)
+            if m["shadow"]:
+                dd.arc(box, 135, 405, fill=_color(m["shadow_color"], "#000000"), width=(width + 4) * s)
+            dd.arc(box, 135, 405, fill=track, width=width * s)
+            if frac > 0:
+                dd.arc(box, 135, 135 + 270 * frac, fill=accent, width=width * s)
+        _smooth(d, (ox, oy, ox + D, oy + D), paint)
     ops.append(ring)
     c = D / 2
     oy, fs = g["value"]
@@ -350,15 +385,20 @@ def _draw_bar(m, ctx):
     y0 = lh + gap
 
     def bar(d, ox, oy):
-        r = thick / 2
-        if m["shadow"]:
-            d.rounded_rectangle((ox - 1, oy + y0 - 1, ox + W, oy + y0 + thick), r + 1, fill=_color(m["shadow_color"], "#000000"))
-        d.rounded_rectangle((ox, oy + y0, ox + W - 1, oy + y0 + thick - 1), r, fill=track)
-        fw = int(round(W * frac))
-        if fw >= thick:
-            d.rounded_rectangle((ox, oy + y0, ox + fw - 1, oy + y0 + thick - 1), r, fill=accent)
-        elif fw > 0:
-            d.ellipse((ox, oy + y0, ox + thick - 1, oy + y0 + thick - 1), fill=accent)
+        def paint(dd, s, px, py):
+            def rect(a, b, c, e):  # overlay pixels a..c, b..e (inclusive) on the big canvas
+                return ((a - px) * s, (b - py) * s, (c - px + 1) * s - 1, (e - py + 1) * s - 1)
+            r = thick / 2 * s
+            if m["shadow"]:
+                dd.rounded_rectangle(rect(ox - 1, oy + y0 - 1, ox + W, oy + y0 + thick), r + s,
+                                     fill=_color(m["shadow_color"], "#000000"))
+            dd.rounded_rectangle(rect(ox, oy + y0, ox + W - 1, oy + y0 + thick - 1), r, fill=track)
+            fw = int(round(W * frac))
+            if fw >= thick:
+                dd.rounded_rectangle(rect(ox, oy + y0, ox + fw - 1, oy + y0 + thick - 1), r, fill=accent)
+            elif fw > 0:
+                dd.ellipse(rect(ox, oy + y0, ox + thick - 1, oy + y0 + thick - 1), fill=accent)
+        _smooth(d, (ox - 1, oy + y0 - 1, ox + W + 1, oy + y0 + thick + 1), paint)
     ops.append(bar)
     return W, h, ops
 
@@ -371,21 +411,25 @@ def _draw_clock(m, ctx):
         now = ctx.now
 
         def face(d, ox, oy):
-            r = D / 2
+            _smooth(d, (ox - 2, oy - 2, ox + D + 2, oy + D + 2),
+                    lambda dd, s, x0, y0: _clock_face(dd, s, (ox - x0) * s, (oy - y0) * s))
+
+        def _clock_face(d, s, ox, oy):
+            r = D / 2 * s
             cx, cy = ox + r, oy + r
             for i in range(60):
                 a = math.radians(i * 6 - 90)
                 inner = r * (0.88 if i % 5 else 0.80)
                 d.line([(cx + inner * math.cos(a), cy + inner * math.sin(a)), (cx + r * math.cos(a), cy + r * math.sin(a))],
-                       fill=accent if i % 5 == 0 else (90, 95, 110), width=max(1, round(D / 120 * (2 if i % 5 == 0 else 1))))
+                       fill=accent if i % 5 == 0 else (90, 95, 110), width=max(1, round(D / 120 * (2 if i % 5 == 0 else 1))) * s)
             for frac, length, wd, col in (
                 ((now.hour % 12 + now.minute / 60) / 12, 0.5, D / 40, color),
                 ((now.minute + now.second / 60) / 60, 0.72, D / 57, color),
                 (now.second / 60, 0.78, D / 133, accent),
             ):
                 a = math.radians(frac * 360 - 90)
-                d.line([(cx, cy), (cx + r * length * math.cos(a), cy + r * length * math.sin(a))], fill=col, width=max(1, round(wd)))
-            k = max(2, D / 44)
+                d.line([(cx, cy), (cx + r * length * math.cos(a), cy + r * length * math.sin(a))], fill=col, width=max(1, round(wd)) * s)
+            k = max(2, D / 44) * s
             d.ellipse((cx - k, cy - k, cx + k, cy + k), fill=accent)
         return D, D, [face]
     fnt = _font(m["size"] * ctx.h, m["bold"], m)

@@ -236,3 +236,23 @@ def test_gauge_ring_thickness():
     assert ring_px({"style": "hero"}) == round(240 * 0.07)
     assert ring_px({"ring": 0.2}) == 48
     assert layout.normalize_module({"ring": "x"})["ring"] == 0.07
+
+
+def test_ring_edges_are_smooth():
+    # anti-aliased rings have half-transparent pixels along their edges
+    spec = {"modules": [{"type": "gauge", "style": "tile", "metric": "cpu_temp", "x": 0.5, "y": 0.5,
+                         "size": 0.5, "show_label": False, "show_unit": False}]}
+    img, _ = layout.render_overlay((240, 240), spec, {"cpu_temp": 50})
+    alphas = set(img.getchannel("A").tobytes())
+    assert any(0 < a < 255 for a in alphas)
+
+
+def test_smooth_shapes_partly_off_screen():
+    spec = {"modules": [
+        {"type": "gauge", "metric": "cpu_temp", "x": -0.1, "y": 1.05, "size": 0.6},
+        {"type": "bar", "metric": "cpu_load", "x": 1.1, "y": -0.02, "width": 0.5},
+        {"type": "clock", "style": "analog", "x": 0.0, "y": 0.0, "size": 0.4},
+    ]}
+    img, boxes = layout.render_overlay((240, 240), spec, {"cpu_temp": 70, "cpu_load": 40})
+    assert img.size == (240, 240)
+    assert img.getchannel("A").getbbox() is not None
