@@ -23,6 +23,21 @@ def device_id(name: str) -> str:
     return f"openrgb:{name}"
 
 
+def unique_labels(names: list[str]) -> list[str]:
+    """One label per device, numbering devices that share a name.
+
+    OpenRGB names every stick of a RAM kit the same (e.g. two "ENE DRAM"), so
+    the name alone can't tell them apart. The first keeps its plain name, so
+    existing settings keep working; the next ones become "<name> #2", "#3"...
+    """
+    seen: dict[str, int] = {}
+    out = []
+    for name in names:
+        seen[name] = seen.get(name, 0) + 1
+        out.append(name if seen[name] == 1 else f"{name} #{seen[name]}")
+    return out
+
+
 # OpenRGB device names for hardware LConnect drives itself. These are never
 # controlled through OpenRGB, so the two programs don't fight over one device.
 LCONNECT_OWNED = ("lian li universal screen",)
@@ -109,25 +124,28 @@ class OpenRGBBridge:
             return []
         with self._lock:
             try:
+                devs = list(self.client.devices)
                 return [
                     {
-                        "id": device_id(d.name),
+                        "id": device_id(label),
                         "name": d.name,
+                        "label": label,
                         "type": str(getattr(d.type, "name", d.type)).lower(),
                         "type_name": str(getattr(d.type, "name", d.type)).lower(),
                         "leds": len(d.leds),
                         "zones": [len(z.leds) for z in d.zones] or [len(d.leds)],
                         "modes": [m.name for m in d.modes],
                     }
-                    for d in self.client.devices
+                    for d, label in zip(devs, unique_labels([d.name for d in devs]))
                 ]
             except Exception as exc:  # noqa: BLE001
                 self._fail(exc)
                 return []
 
     def _find(self, dev_id: str):
-        for d in self.client.devices:
-            if device_id(d.name) == dev_id:
+        devs = list(self.client.devices)
+        for d, label in zip(devs, unique_labels([d.name for d in devs])):
+            if device_id(label) == dev_id:
                 return d
         return None
 

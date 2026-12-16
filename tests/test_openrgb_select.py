@@ -69,3 +69,43 @@ def test_service_only_targets_selected_openrgb_devices(monkeypatch):
     listed = {d["id"]: d for d in svc.device_list()}
     assert listed[RAM["id"]]["controlled"] and not listed[KBD["id"]]["controlled"]
     assert listed[SCREEN["id"]]["owned_by_lconnect"]
+
+
+def test_ram_sticks_with_one_name_get_their_own_ids(monkeypatch):
+    """Two sticks of a kit share one OpenRGB name; each must get its own colors."""
+    from types import SimpleNamespace
+
+    from lconnect import openrgb_bridge as ob
+
+    assert ob.unique_labels(["ENE DRAM", "K70", "ENE DRAM", "ENE DRAM"]) == ["ENE DRAM", "K70", "ENE DRAM #2", "ENE DRAM #3"]
+
+    class FakeDev:
+        def __init__(self, name):
+            self.name = name
+            self.type = SimpleNamespace(name="DRAM")
+            self.leds = [0] * 8
+            self.zones = [SimpleNamespace(leds=[0] * 8)]
+            self.modes = [SimpleNamespace(name="Direct")]
+            self.mode = None
+            self.colors = None
+
+        def set_mode(self, mode):
+            self.mode = mode
+
+        def set_colors(self, colors, fast=False):
+            self.colors = colors
+
+    left, right = FakeDev("ENE DRAM"), FakeDev("ENE DRAM")
+    bridge = ob.OpenRGBBridge()
+    bridge.client = SimpleNamespace(devices=[left, right])
+    monkeypatch.setattr(ob, "RGBColor", lambda r, g, b: (r, g, b))
+
+    devs = bridge.devices()
+    assert [d["id"] for d in devs] == ["openrgb:ENE DRAM", "openrgb:ENE DRAM #2"]
+    assert all(is_selected(d, ["type:ram"]) for d in devs)
+
+    bridge.show("openrgb:ENE DRAM #2", [(255, 255, 255)] * 8)
+    assert right.mode == "direct" and right.colors == [(255, 255, 255)] * 8
+    assert left.colors is None
+    bridge.show("openrgb:ENE DRAM", [(255, 0, 0)] * 8)
+    assert left.colors == [(255, 0, 0)] * 8 and right.colors == [(255, 255, 255)] * 8

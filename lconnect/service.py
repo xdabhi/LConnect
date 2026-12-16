@@ -204,7 +204,7 @@ class Service:
             for d in self.openrgb.devices():
                 d.update(
                     type="openrgb",
-                    display=names.get(d["id"]) or d["name"],
+                    display=names.get(d["id"]) or d.get("label") or d["name"],
                     controlled=is_selected(d, selectors),
                     owned_by_lconnect=is_lconnect_owned(d["name"]),
                 )

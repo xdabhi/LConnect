@@ -157,7 +157,7 @@ def cmd_diag(args) -> None:
             w.poll()
             for d in list(w.devices.values()) + list(w.others.values()):
                 bound = "bound" if d.master_mac == w.master_mac else f"master {mac_str(d.master_mac)}"
-                print(f"  {d.info.name:<34} {d.id} rx={d.rx_type} ch={d.channel} fans={d.fan_count} rpm={d.fan_rpms} pwm={d.current_pwm} types={d.fan_types.hex()} {bound}")
+                print(f"  {d.info.name:<34} {d.id} rx={d.rx_type} ch={d.channel} fans={d.fan_count} rpm={d.fan_rpms} pwm={d.current_pwm} types={d.fan_types.hex()} effect={d.effect_index.hex()} mbsync={int(d.mb_sync)} seq={d.cmd_seq} {bound}")
         finally:
             w.close()
     from .devices.lcd import HydroShift2, LcdPanel
