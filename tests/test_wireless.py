@@ -147,3 +147,17 @@ def test_fan_count_override_from_config():
     d = c.devices["63:c6:87:e5:66:e1"]
     assert d.fan_count == 0 and d.zone_led_counts() == [24]
     assert w.apply_pwm_constraints(d, [120, 120, 120, 128]) == [0, 0, 0, 128]
+
+
+def test_group_sensor_overrides_curve_sensor():
+    from lconnect.service import Service
+    svc = Service.__new__(Service)
+    svc._smoothed = {}
+
+    class S:
+        def read(self, name):
+            return {"cpu_temp": 30.0, "gpu_temp": 85.0}.get(name)
+    svc.sensors = S()
+    curves = {"Balanced": {"sensor": "cpu_temp", "points": [[30, 30], [85, 100]]}}
+    assert svc._target_pct({"mode": "curve", "curve": "Balanced", "sensor": ""}, curves) == 30
+    assert svc._target_pct({"mode": "curve", "curve": "Balanced", "sensor": "gpu_temp"}, curves) == 100

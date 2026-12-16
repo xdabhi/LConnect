@@ -40,8 +40,9 @@ DEFAULT_CONFIG: dict = {
     "thermalright": {},
 }
 
-DEFAULT_COOLING = {"mode": "curve", "curve": "Balanced", "percent": 50}
-DEFAULT_PUMP = {"mode": "fixed", "curve": "Coolant", "percent": 80}
+# "sensor": temperature that drives the curve for this group; "" uses the curve's own sensor.
+DEFAULT_COOLING = {"mode": "curve", "curve": "Balanced", "percent": 50, "sensor": ""}
+DEFAULT_PUMP = {"mode": "fixed", "curve": "Coolant", "percent": 80, "sensor": ""}
 DEFAULT_SCREEN = {
     "mode": "sensors",
     "path": "",

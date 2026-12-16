@@ -177,9 +177,11 @@ class CoolingPage(Page):
         self.fan_mode = QComboBox()
         self.fan_mode.addItems(["Curve", "Fixed speed", "Hardware default"])
         self.fan_curve = QComboBox()
+        self.fan_sensor = QComboBox()
         w, self.fan_fixed = labeled_slider(0, 100, 50)
         f.addRow("Mode", self.fan_mode)
         f.addRow("Curve", self.fan_curve)
+        f.addRow("Temperature", self.fan_sensor)
         f.addRow("Fixed speed", w)
         self.fan_card.body.addLayout(f)
         right.addWidget(self.fan_card)
@@ -189,9 +191,11 @@ class CoolingPage(Page):
         self.pump_mode = QComboBox()
         self.pump_mode.addItems(["Curve", "Fixed speed", "Hardware default"])
         self.pump_curve = QComboBox()
+        self.pump_sensor = QComboBox()
         w2, self.pump_fixed = labeled_slider(0, 100, 80)
         p.addRow("Mode", self.pump_mode)
         p.addRow("Curve", self.pump_curve)
+        p.addRow("Temperature", self.pump_sensor)
         p.addRow("Fixed speed", w2)
         self.pump_card.body.addLayout(p)
         right.addWidget(self.pump_card)
@@ -218,7 +222,7 @@ class CoolingPage(Page):
         save.clicked.connect(self._save_curve)
         top.addWidget(QLabel("Curve"))
         top.addWidget(self.curve_pick, 1)
-        top.addWidget(QLabel("Sensor"))
+        top.addWidget(QLabel("Default sensor"))
         top.addWidget(self.curve_sensor, 1)
         top.addWidget(new)
         top.addWidget(delete)
@@ -255,6 +259,15 @@ class CoolingPage(Page):
         self.curve_pick.blockSignals(False)
         self.curve_sensor.clear()
         self.curve_sensor.addItems(self._sensor_choices())
+        for combo in (self.fan_sensor, self.pump_sensor):
+            cur = combo.currentData()
+            combo.blockSignals(True)
+            combo.clear()
+            combo.addItem("Same as the curve", "")
+            for key in self._sensor_choices():
+                combo.addItem(self.SENSOR_LABELS.get(key, key), key)
+            self._set_sensor(combo, cur or "")
+            combo.blockSignals(False)
         self._load_curve(self.curve_pick.currentText())
 
     def on_status(self, st: dict) -> None:
@@ -284,6 +297,15 @@ class CoolingPage(Page):
         curve = self.app.cfg.get("curves", {}).get(self.curve_pick.currentText(), {})
         self.editor.set_current(self._values.get(curve.get("sensor", "cpu_temp")))
 
+    SENSOR_LABELS = {"cpu_temp": "CPU temperature", "gpu_temp": "GPU temperature", "coolant_temp": "Coolant temperature"}
+
+    def _set_sensor(self, combo: QComboBox, key: str) -> None:
+        i = combo.findData(key)
+        if i < 0:
+            combo.addItem(key, key)
+            i = combo.count() - 1
+        combo.setCurrentIndex(i)
+
     def _mode_index(self, mode: str) -> int:
         return {"curve": 0, "fixed": 1, "hardware": 2}.get(mode, 0)
 
@@ -298,12 +320,14 @@ class CoolingPage(Page):
         c = cfgmod.cooling_for(self.app.cfg, dev_id)
         self.fan_mode.setCurrentIndex(self._mode_index(c["mode"]))
         self.fan_curve.setCurrentText(c["curve"])
+        self._set_sensor(self.fan_sensor, c.get("sensor") or "")
         self.fan_fixed.setValue(int(c["percent"]))
         self.pump_card.setVisible(part == "pump")
         if part == "pump":
             p = cfgmod.pump_for(self.app.cfg, dev_id)
             self.pump_mode.setCurrentIndex(self._mode_index(p["mode"]))
             self.pump_curve.setCurrentText(p["curve"])
+            self._set_sensor(self.pump_sensor, p.get("sensor") or "")
             self.pump_fixed.setValue(int(p["percent"]))
 
     def _apply_target(self) -> None:
@@ -314,9 +338,11 @@ class CoolingPage(Page):
         modes = ["curve", "fixed", "hardware"]
         entry = self.app.cfg.setdefault("cooling", {}).setdefault(dev_id, {})
         if part == "fans":
-            entry.update(mode=modes[self.fan_mode.currentIndex()], curve=self.fan_curve.currentText(), percent=self.fan_fixed.value())
+            entry.update(mode=modes[self.fan_mode.currentIndex()], curve=self.fan_curve.currentText(),
+                         percent=self.fan_fixed.value(), sensor=self.fan_sensor.currentData() or "")
         else:
-            entry["pump"] = {"mode": modes[self.pump_mode.currentIndex()], "curve": self.pump_curve.currentText(), "percent": self.pump_fixed.value()}
+            entry["pump"] = {"mode": modes[self.pump_mode.currentIndex()], "curve": self.pump_curve.currentText(),
+                             "percent": self.pump_fixed.value(), "sensor": self.pump_sensor.currentData() or ""}
         self.app.push_config()
 
     def _load_curve(self, name: str) -> None:

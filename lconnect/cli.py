@@ -96,6 +96,8 @@ def cmd_fan(args) -> None:
                 key["mode"] = "hardware"
             elif args.value in cfg["curves"]:
                 key.update(mode="curve", curve=args.value)
+                if args.sensor is not None:
+                    key["sensor"] = "" if args.sensor == "curve" else args.sensor
             else:
                 key.update(mode="fixed", percent=max(0, min(100, int(args.value))))
     _update_config(mut)
@@ -327,6 +329,8 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("target", help="device id/name or 'all'")
     p.add_argument("value")
     p.add_argument("--pump", action="store_true", help="set the AIO pump instead of the fans")
+    p.add_argument("--sensor", help="temperature for this group's curve: cpu_temp, gpu_temp, coolant_temp, "
+                   "an hwmon: source, or 'curve' to use the curve's own sensor")
     p.set_defaults(fn=cmd_fan)
 
     p = sub.add_parser("light", help="set an RGB effect")

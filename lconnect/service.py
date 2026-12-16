@@ -267,7 +267,7 @@ class Service:
         curve = curves.get(spec.get("curve", ""))
         if not curve:
             return 100.0
-        temp = self._read_metric(curve.get("sensor", "cpu_temp"))
+        temp = self._read_metric(spec.get("sensor") or curve.get("sensor", "cpu_temp"))
         if temp is None:
             return 100.0  # fail safe
         return cfgmod.interpolate(curve.get("points", []), temp)
