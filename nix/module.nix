@@ -3,6 +3,18 @@ self:
 
 let
   cfg = config.services.lconnect;
+
+  # Turns off the listed OpenRGB detectors in OpenRGB's own settings file, so
+  # OpenRGB never opens hardware LConnect drives itself.
+  disableDetectors = pkgs.writeShellScript "openrgb-disable-detectors" ''
+    set -eu
+    f=/var/lib/OpenRGB/OpenRGB.json
+    [ -s "$f" ] || echo '{}' > "$f"
+    ${lib.getExe pkgs.jq} --argjson off ${
+      lib.escapeShellArg (builtins.toJSON (lib.genAttrs cfg.openrgbDisabledDetectors (_: false)))
+    } '.Detectors.detectors = ((.Detectors.detectors // {}) + $off)' "$f" > "$f.lconnect-tmp"
+    mv "$f.lconnect-tmp" "$f"
+  '';
 in
 {
   options.services.lconnect = {
@@ -30,6 +42,30 @@ in
       default = true;
       description = "Also enable the OpenRGB SDK server (services.hardware.openrgb) for non Lian Li RGB devices.";
     };
+
+    openrgbDevices = lib.mkOption {
+      type = lib.types.nullOr (lib.types.listOf lib.types.str);
+      default = null;
+      example = [ "type:ram" "openrgb:Corsair K70" ];
+      description = ''
+        OpenRGB devices LConnect may drive. Each entry is a device type
+        (`type:ram`, `type:keyboard`, `type:gpu`...), a device id
+        (`openrgb:<name>`) or an exact OpenRGB device name. Devices not listed
+        are left alone. `null` means none, unless picked in the GUI; a list
+        saved from the GUI's Settings page takes precedence over this one.
+      '';
+    };
+
+    openrgbDisabledDetectors = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ "Lian Li Universal Screen" ];
+      description = ''
+        OpenRGB detectors to switch off whenever services.hardware.openrgb is
+        enabled, so OpenRGB doesn't open devices LConnect drives itself.
+        "Lian Li Universal Screen" is OpenRGB's driver for the 8.8" screen's
+        ARGB frame. This pins OpenRGB's settings to /var/lib/OpenRGB.
+      '';
+    };
   };
 
   config = lib.mkIf cfg.enable {
@@ -40,6 +76,11 @@ in
 
     services.hardware.openrgb.enable = lib.mkIf cfg.openrgb (lib.mkDefault true);
 
+    systemd.services.openrgb = lib.mkIf (config.services.hardware.openrgb.enable && cfg.openrgbDisabledDetectors != [ ]) {
+      environment.XDG_CONFIG_HOME = "/var/lib"; # settings in /var/lib/OpenRGB/OpenRGB.json
+      serviceConfig.ExecStartPre = [ "-${disableDetectors}" ];
+    };
+
     environment.sessionVariables.LCONNECT_SOCKET = "/run/lconnect/lconnect.sock";
 
     systemd.services.lconnect = {
@@ -47,7 +88,11 @@ in
       wantedBy = [ "multi-user.target" ];
       after = [ "systemd-udev-settle.service" ] ++ lib.optional cfg.openrgb "openrgb.service";
       wants = lib.optional cfg.openrgb "openrgb.service";
-      environment.LCONNECT_SOCKET = "/run/lconnect/lconnect.sock";
+      environment = {
+        LCONNECT_SOCKET = "/run/lconnect/lconnect.sock";
+      } // lib.optionalAttrs (cfg.openrgbDevices != null) {
+        LCONNECT_OPENRGB_DEVICES = builtins.toJSON cfg.openrgbDevices;
+      };
       serviceConfig = {
         ExecStart = "${lib.getExe cfg.package} daemon";
         User = cfg.user;

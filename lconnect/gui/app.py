@@ -41,6 +41,7 @@ from PySide6.QtWidgets import (
 from .. import __version__, effects, render
 from .. import config as cfgmod
 from ..ipc import DaemonNotRunning, IpcClient
+from ..openrgb_bridge import selector_matches
 from ..sensors import METRICS
 from .widgets import Card, ColorButton, CurveEditor, LedPreview, StatTile
 
@@ -162,6 +163,8 @@ class OverviewPage(Page):
                 bits.append(f"{d['width']}×{d['height']} · {d.get('fps', 0)} fps · fw {d.get('firmware') or '?'}")
             if d["type"] == "openrgb":
                 bits.append(f"{d['leds']} LEDs via OpenRGB")
+                if not d.get("controlled"):
+                    bits.append("not controlled (pick it in Settings)")
             kind = {"wireless": "Wireless", "lcd": "LCD", "ledring": "ARGB", "openrgb": "OpenRGB"}[d["type"]]
             rows.append(f"<p><b>{d['display']}</b> <span style='color:#8892a0'>· {kind} · {' · '.join(bits)}</span></p>")
         if w.get("present"):
@@ -432,7 +435,7 @@ class LightingPage(Page):
         labels = ["All devices (global)"]
         for d in st.get("devices", []):
             zones = d.get("zones")
-            if not zones:
+            if not zones or (d["type"] == "openrgb" and not d.get("controlled")):
                 continue
             targets.append((d["id"], zones))
             kind = {"wireless": "wireless", "lcd": "AIO ring", "ledring": "ARGB", "openrgb": "OpenRGB"}[d["type"]]
@@ -722,8 +725,14 @@ class SettingsPage(Page):
         f.addRow(self.orgb_follow)
         f.addRow("Host", self.orgb_host)
         f.addRow("Port", self.orgb_port)
-        note = QLabel("Start OpenRGB with its SDK server (openrgb --server, or services.hardware.openrgb on NixOS). "
-                      "Disable OpenRGB's own Lian Li controllers so both programs don't fight over the same USB device.")
+        self.orgb_devices = QListWidget()
+        self.orgb_devices.setMinimumHeight(140)
+        self._orgb_seen: list[tuple[str, str, bool]] = []
+        self._orgb_rules: list[str] = []
+        f.addRow("Devices LConnect controls", self.orgb_devices)
+        note = QLabel("Only ticked devices are touched; everything else stays under OpenRGB's own control. "
+                      "Start OpenRGB with its SDK server (openrgb --server, or services.hardware.openrgb on NixOS). "
+                      "Lian Li hardware LConnect drives itself is never controlled through OpenRGB.")
         note.setWordWrap(True)
         note.setObjectName("muted")
         f.addRow(note)
@@ -776,13 +785,52 @@ class SettingsPage(Page):
 
     def on_status(self, st: dict) -> None:
         self.svc_label.setText(f"Daemon connected via {self.app.client.path}")
+        seen = [(d["id"], d["display"], bool(d.get("owned_by_lconnect")))
+                for d in st.get("devices", []) if d["type"] == "openrgb"]
+        rules = [s for s in (st.get("openrgb", {}).get("selectors") or []) if s.lower().startswith("type:")]
+        self._orgb_rules = rules
+        if seen == self._orgb_seen:
+            return
+        self._orgb_seen = seen
+        checked = {d["id"] for d in st.get("devices", []) if d["type"] == "openrgb" and d.get("controlled")}
+        by_id = {d["id"]: d for d in st.get("devices", []) if d["type"] == "openrgb"}
+        self.orgb_devices.clear()
+        for dev_id, display, owned in seen:
+            dev = by_id[dev_id]
+            kind = dev.get("type_name", "")
+            item = QListWidgetItem(f"{display}  ·  {kind}" if kind else display)
+            item.setData(Qt.UserRole, dev_id)
+            rule = next((r for r in rules if selector_matches(r, dev)), None)
+            if owned:
+                item.setFlags(item.flags() & ~Qt.ItemIsEnabled)
+                item.setToolTip("LConnect drives this device directly, not through OpenRGB")
+                item.setCheckState(Qt.Unchecked)
+            elif rule:
+                item.setFlags((item.flags() | Qt.ItemIsUserCheckable) & ~Qt.ItemIsEnabled)
+                item.setToolTip(f"Selected by the rule {rule!r} in the config")
+                item.setCheckState(Qt.Checked)
+            else:
+                item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
+                item.setCheckState(Qt.Checked if dev_id in checked else Qt.Unchecked)
+            self.orgb_devices.addItem(item)
 
     def _save(self) -> None:
+        old = self.app.cfg.get("openrgb", {})
+        devices = old.get("devices")
+        if self._orgb_seen:  # only rewrite the list once we have seen OpenRGB's devices
+            rules = list(self._orgb_rules)  # keep "type:" rules from the config or NixOS
+            ticked = []
+            for i in range(self.orgb_devices.count()):
+                item = self.orgb_devices.item(i)
+                if item.flags() & Qt.ItemIsEnabled and item.checkState() == Qt.Checked:
+                    ticked.append(item.data(Qt.UserRole))
+            devices = rules + ticked
         self.app.cfg["openrgb"] = {
             "enabled": self.orgb_enabled.isChecked(),
             "follow_global": self.orgb_follow.isChecked(),
             "host": self.orgb_host.text() or "127.0.0.1",
             "port": self.orgb_port.value(),
+            "devices": devices,
         }
         self.app.cfg["sensors"] = {"cpu_temp": self.cpu_src.currentText(), "gpu_temp": self.gpu_src.currentText()}
         self.app.push_config()

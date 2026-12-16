@@ -74,6 +74,10 @@ def cmd_status(args) -> None:
             extra.append(f"liquid {d['coolant_temp']}°C")
         if d["type"] == "lcd":
             extra.append(f"{d['width']}x{d['height']} {d.get('fps', 0)} fps")
+        if d["type"] == "openrgb":
+            extra.append(f"type {d.get('type_name', '?')}")
+            extra.append("controlled" if d.get("controlled") else
+                         "driven by LConnect directly" if d.get("owned_by_lconnect") else "not selected")
         print(f"  [{d['type']:8}] {d['display']:<36} {d['id']}  {'  '.join(extra)}")
     for k, e in st["errors"].items():
         print(f"  ! {e}")
@@ -102,7 +106,12 @@ def cmd_light(args) -> None:
             light.clear()
             light["*"] = spec
         else:
+            by_id = {d["id"]: d for d in devices}
             for dev_id in _resolve_targets(devices, args.target, {"wireless", "lcd", "ledring", "openrgb"}):
+                d = by_id.get(dev_id, {})
+                if d.get("type") == "openrgb" and not d.get("controlled"):
+                    print(f"note: {dev_id} is not in openrgb.devices, so LConnect leaves it alone; "
+                          "add it in Settings or the config file")
                 light[dev_id] = spec
     _update_config(mut)
 

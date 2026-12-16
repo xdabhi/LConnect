@@ -23,6 +23,41 @@ def device_id(name: str) -> str:
     return f"openrgb:{name}"
 
 
+# OpenRGB device names for hardware LConnect drives itself. These are never
+# controlled through OpenRGB, so the two programs don't fight over one device.
+LCONNECT_OWNED = ("lian li universal screen",)
+
+# Friendly aliases for ``type:`` selectors (OpenRGB calls RAM "dram").
+TYPE_ALIASES = {"ram": "dram", "memory": "dram", "mainboard": "motherboard", "mb": "motherboard"}
+
+
+def is_lconnect_owned(name: str) -> bool:
+    low = name.lower()
+    return any(low.startswith(prefix) for prefix in LCONNECT_OWNED)
+
+
+def selector_matches(selector: str, dev: dict) -> bool:
+    """True if one selector picks this OpenRGB device.
+
+    A selector is ``type:<kind>`` (``type:dram`` or ``type:ram``, ``type:keyboard``...),
+    a device id (``openrgb:<name>``) or the exact device name; case is ignored.
+    """
+    sel = selector.strip().lower()
+    if not sel:
+        return False
+    if sel.startswith("type:"):
+        kind = sel[5:].strip()
+        return (dev.get("type_name") or dev.get("type", "")) == TYPE_ALIASES.get(kind, kind)
+    return sel in (dev.get("id", "").lower(), dev.get("name", "").lower())
+
+
+def is_selected(dev: dict, selectors: list[str]) -> bool:
+    """Whether LConnect may drive this OpenRGB device's lighting."""
+    if is_lconnect_owned(dev.get("name", "")):
+        return False
+    return any(selector_matches(s, dev) for s in selectors)
+
+
 class OpenRGBBridge:
     RETRY = 10.0
 
@@ -79,6 +114,7 @@ class OpenRGBBridge:
                         "id": device_id(d.name),
                         "name": d.name,
                         "type": str(getattr(d.type, "name", d.type)).lower(),
+                        "type_name": str(getattr(d.type, "name", d.type)).lower(),
                         "leds": len(d.leds),
                         "zones": [len(z.leds) for z in d.zones] or [len(d.leds)],
                         "modes": [m.name for m in d.modes],

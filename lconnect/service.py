@@ -17,7 +17,7 @@ from .devices.lcd import HydroShift2, LcdPanel
 from .devices.led_ring import LedRing
 from .devices.wireless import WirelessController, build_aio_params
 from .ipc import IpcServer
-from .openrgb_bridge import OpenRGBBridge
+from .openrgb_bridge import OpenRGBBridge, is_lconnect_owned, is_selected
 from .sensors import Sensors, available_sources
 from .usbio import UsbError, find_all, locate
 
@@ -200,8 +200,14 @@ class Service:
         for key, r in self.rings.items():
             out.append({"id": key, "type": "ledring", "name": r.name, "display": names.get(key) or r.name, "zones": [r.led_count]})
         if self.cfg.get("openrgb", {}).get("enabled", True):
+            selectors = cfgmod.openrgb_selectors(self.cfg)
             for d in self.openrgb.devices():
-                d.update(type="openrgb", display=names.get(d["id"]) or d["name"])
+                d.update(
+                    type="openrgb",
+                    display=names.get(d["id"]) or d["name"],
+                    controlled=is_selected(d, selectors),
+                    owned_by_lconnect=is_lconnect_owned(d["name"]),
+                )
                 out.append(d)
         return out
 
@@ -324,7 +330,10 @@ class Service:
             out.append(("ledring", key, [r.led_count], cfgmod.lighting_for(cfg, key)))
         if cfg.get("openrgb", {}).get("enabled", True):
             follow = cfg.get("openrgb", {}).get("follow_global", True)
+            selectors = cfgmod.openrgb_selectors(cfg)
             for d in self.openrgb.devices():
+                if not is_selected(d, selectors):
+                    continue  # only devices the user picked
                 spec = light.get(d["id"]) or (light.get("*") if follow else None)
                 out.append(("openrgb", d["id"], d["zones"], copy.deepcopy(spec) if spec else None))
         return [t for t in out if t[3] and t[3].get("effect") != "none"]
@@ -464,7 +473,11 @@ class Service:
                 "devices": self.device_list(),
                 "values": self.values,
                 "errors": self.errors,
-                "openrgb": {"connected": self.openrgb.client is not None, "error": self.openrgb.error},
+                "openrgb": {
+                    "connected": self.openrgb.client is not None,
+                    "error": self.openrgb.error,
+                    "selectors": cfgmod.openrgb_selectors(self.cfg),
+                },
                 "wireless": {
                     "present": self.wireless is not None,
                     "master": self.wireless.master_mac.hex(":") if self.wireless else None,

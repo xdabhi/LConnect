@@ -17,7 +17,10 @@ DEFAULT_CURVES = {
 
 DEFAULT_CONFIG: dict = {
     "version": 1,
-    "openrgb": {"enabled": True, "host": "127.0.0.1", "port": 6742},
+    # devices: which OpenRGB devices LConnect drives. None = take the list from
+    # $LCONNECT_OPENRGB_DEVICES (the NixOS module sets it), else none at all.
+    # Entries are "type:dram" (or "type:ram"), "openrgb:<name>" or an exact name.
+    "openrgb": {"enabled": True, "host": "127.0.0.1", "port": 6742, "devices": None},
     "curves": DEFAULT_CURVES,
     # device id -> {"mode": "curve"|"fixed"|"hardware", "curve": str, "percent": int,
     #               "pump": {"mode", "curve", "percent"}}  (pump only on AIOs)
@@ -98,6 +101,21 @@ def lighting_for(cfg: dict, dev_id: str) -> dict | None:
     light = cfg.get("lighting", {})
     spec = light.get(dev_id, light.get("*"))
     return copy.deepcopy(spec) if spec else None
+
+
+def openrgb_selectors(cfg: dict) -> list[str]:
+    """OpenRGB devices LConnect may control (see DEFAULT_CONFIG["openrgb"]["devices"])."""
+    devices = cfg.get("openrgb", {}).get("devices")
+    if devices is None:
+        env = os.environ.get("LCONNECT_OPENRGB_DEVICES", "").strip()
+        if not env:
+            return []
+        try:
+            parsed = json.loads(env)
+        except ValueError:
+            parsed = env.split(",")
+        devices = parsed if isinstance(parsed, list) else [parsed]
+    return [str(d).strip() for d in devices if str(d).strip()]
 
 
 def screen_for(cfg: dict, dev_id: str) -> dict:

@@ -21,7 +21,7 @@ It has three parts: a background daemon that owns the USB devices, a Qt control 
 | Pump | Curve or fixed speed, mapped onto the HydroShift II's RPM tables (Circle 1600–2500 rpm, Square 1600–3200 rpm) |
 | LCDs | Sensor dashboard, clock, image, animated GIF, video (ffmpeg) and text. Rotation, brightness and colours are configurable |
 | RGB | Static, breathing, colour cycle, rainbow, rainbow wave, spin, meteor, wave, twinkle and gradient. Effects can be global or per device. Wireless fans play the effect loop on their own once it's uploaded |
-| OpenRGB | Every OpenRGB device appears in the Lighting page and can follow the global effect |
+| OpenRGB | The OpenRGB devices you pick (RAM, keyboard, GPU...) appear in the Lighting page and can follow the global effect |
 
 ## Install
 
@@ -42,6 +42,7 @@ It has three parts: a background daemon that owns the USB devices, a Qt control 
             enable = true;
             user = "yourname";   # daemon runs as you and reads ~/.config/lconnect
             openrgb = true;      # also enables services.hardware.openrgb
+            openrgbDevices = [ "type:ram" ];  # only these OpenRGB devices follow LConnect
           };
         }
       ];
@@ -73,7 +74,17 @@ To install manually, run `pip install "lconnect[gui] @ git+https://github.com/xd
 
 - **Wireless fans must be bound to your dongle once in L-Connect 3** (Windows, or a Windows VM with both dongles passed through). LConnect doesn't do pairing yet. Fans bound to a different dongle show up in the Overview page as "bound to another dongle".
 - **HydroShift II LCD-C bound wirelessly:** the daemon drives the pump, fans and ring over RF, and the LCD is still fed over its USB cable. When the AIO isn't bound, everything goes over USB.
-- **Close other software that grabs the devices.** That includes OpenRGB's own Lian Li controllers: disable them in OpenRGB → Settings → Supported devices. A device can only be claimed by one program at a time.
+- **Close other software that grabs the devices.** A device can only be claimed by one program at a time. OpenRGB's only overlap with LConnect is its "Lian Li Universal Screen" driver for the 8.8" ARGB frame. The NixOS module switches that driver off for you (`openrgbDisabledDetectors`); on other distros untick it in OpenRGB → Settings → Supported devices.
+
+## Choosing OpenRGB devices
+
+LConnect only touches the OpenRGB devices you pick; nothing is selected until you do. Tick them in **Settings → Devices LConnect controls**, or list them in the config (`"openrgb": {"devices": [...]}`) or in the NixOS option `services.lconnect.openrgbDevices`. An entry can be:
+
+- a device type: `type:ram` (OpenRGB calls it `dram`), `type:keyboard`, `type:mouse`, `type:gpu`, `type:motherboard`...
+- a device id from `lconnect status`, like `openrgb:Corsair K70`
+- an exact OpenRGB device name
+
+A list saved from the GUI takes precedence over the NixOS option. Devices you don't pick keep whatever OpenRGB (or its profile) gives them.
 - If a panel was switched to **desktop (virtual monitor) mode** in L-Connect, power-cycle it to return to normal mode.
 
 ## Using it
