@@ -29,10 +29,12 @@ python3Packages.buildPythonApplication {
 
   nativeCheckInputs = [ python3Packages.pytestCheckHook ];
 
+  # One list element per word: makeWrapper (and the binary wrapper that
+  # wrapQtAppsHook switches to) do not word-split their arguments.
   makeWrapperArgs = [
-    "--prefix PATH : ${lib.makeBinPath [ ffmpeg-headless fontconfig ]}"
-    "--set-default LCONNECT_FONT ${dejavu_fonts}/share/fonts/truetype/DejaVuSans.ttf"
-    "--set-default LCONNECT_FONT_BOLD ${dejavu_fonts}/share/fonts/truetype/DejaVuSans-Bold.ttf"
+    "--prefix" "PATH" ":" (lib.makeBinPath [ ffmpeg-headless fontconfig ])
+    "--set-default" "LCONNECT_FONT" "${dejavu_fonts}/share/fonts/truetype/DejaVuSans.ttf"
+    "--set-default" "LCONNECT_FONT_BOLD" "${dejavu_fonts}/share/fonts/truetype/DejaVuSans-Bold.ttf"
   ];
 
   preFixup = lib.optionalString withGui ''
