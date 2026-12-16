@@ -18,8 +18,7 @@ from PySide6.QtWidgets import (
 )
 
 from .. import effects
-
-ACCENT = QColor("#00d1ff")
+from . import theme
 
 
 class CurveEditor(QWidget):
@@ -76,20 +75,20 @@ class CurveEditor(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         a = self._area()
-        p.fillRect(self.rect(), QColor("#11151c"))
-        grid = QPen(QColor("#2a313d"), 1)
+        p.fillRect(self.rect(), theme.color("input"))
+        grid = QPen(theme.color("grid"), 1)
         p.setFont(QFont(self.font().family(), 8))
         for d in range(0, 101, 20):
             pt = self._to_px(self.T_MIN, d)
             p.setPen(grid)
             p.drawLine(QPointF(a.left(), pt.y()), QPointF(a.right(), pt.y()))
-            p.setPen(QColor("#8892a0"))
+            p.setPen(theme.color("muted"))
             p.drawText(QRectF(0, pt.y() - 8, 42, 16), Qt.AlignRight | Qt.AlignVCenter, f"{d}%")
         for t in range(int(self.T_MIN), int(self.T_MAX) + 1, 10):
             pt = self._to_px(t, 0)
             p.setPen(grid)
             p.drawLine(QPointF(pt.x(), a.top()), QPointF(pt.x(), a.bottom()))
-            p.setPen(QColor("#8892a0"))
+            p.setPen(theme.color("muted"))
             p.drawText(QRectF(pt.x() - 20, a.bottom() + 4, 40, 16), Qt.AlignCenter, f"{t}{self.unit}")
         pts = sorted(self.points)
         path = QPainterPath(self._to_px(self.T_MIN, pts[0][1]))
@@ -99,23 +98,24 @@ class CurveEditor(QWidget):
         fill = QPainterPath(path)
         fill.lineTo(self._to_px(self.T_MAX, 0))
         fill.lineTo(self._to_px(self.T_MIN, 0))
-        c = QColor(ACCENT)
+        accent = theme.color("accent")
+        c = QColor(accent)
         c.setAlpha(40)
         p.fillPath(fill, c)
-        p.setPen(QPen(ACCENT, 2.5))
+        p.setPen(QPen(accent, 2.5))
         p.drawPath(path)
-        p.setBrush(QBrush(QColor("#ffffff")))
-        p.setPen(QPen(ACCENT, 2))
+        p.setBrush(QBrush(theme.color("handle")))
+        p.setPen(QPen(accent, 2))
         for t, d in pts:
             p.drawEllipse(self._to_px(t, d), 6, 6)
         if self.current is not None:
             from ..config import interpolate
 
             x = self._to_px(max(self.T_MIN, min(self.T_MAX, self.current)), 0).x()
-            p.setPen(QPen(QColor("#ff9f43"), 1.5, Qt.DashLine))
+            p.setPen(QPen(theme.color("marker"), 1.5, Qt.DashLine))
             p.drawLine(QPointF(x, a.top()), QPointF(x, a.bottom()))
             duty = interpolate(pts, self.current)
-            p.setPen(QColor("#ff9f43"))
+            p.setPen(theme.color("marker"))
             p.drawText(QRectF(x + 6, a.top(), 140, 16), Qt.AlignLeft, f"{self.current:.0f}{self.unit} → {duty:.0f}%")
         p.end()
 
@@ -170,7 +170,7 @@ class LedPreview(QWidget):
     def paintEvent(self, _ev) -> None:
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        p.fillRect(self.rect(), QColor("#0b0e13"))
+        p.fillRect(self.rect(), theme.color("canvas"))
         colors = effects.frame(self.spec, time.monotonic() - self._t0, self.zones)
         zones = self.zones[:8]
         n = len(zones)
@@ -213,7 +213,29 @@ class ColorButton(QPushButton):
 
     def set_color(self, color: str) -> None:
         self.color = color
-        self.setStyleSheet(f"background:{color}; border:2px solid #3a4250; border-radius:6px;")
+        self.update()
+
+    def paintEvent(self, _ev) -> None:
+        # Painted by hand rather than with a per-button stylesheet, so the border
+        # follows the theme and the fill is exactly the chosen colour.
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        border = theme.color("accent") if self.underMouse() and self.isEnabled() else theme.color("swatch_border")
+        fill = QColor(self.color)
+        if not self.isEnabled():
+            fill.setAlpha(90)
+        p.setPen(QPen(border, 2))
+        p.setBrush(fill)
+        p.drawRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 6, 6)
+        p.end()
+
+    def enterEvent(self, ev) -> None:
+        self.update()
+        super().enterEvent(ev)
+
+    def leaveEvent(self, ev) -> None:
+        self.update()
+        super().leaveEvent(ev)
 
     def _pick(self) -> None:
         c = QColorDialog.getColor(QColor(self.color), self, "Pick a colour")

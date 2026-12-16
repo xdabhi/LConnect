@@ -9,7 +9,7 @@ import subprocess
 import sys
 
 from PIL.ImageQt import ImageQt
-from PySide6.QtCore import QSize, Qt, QTimer
+from PySide6.QtCore import QEvent, QSize, Qt, QTimer
 from PySide6.QtGui import QAction, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -44,42 +44,10 @@ from .. import config as cfgmod
 from ..ipc import DaemonNotRunning, IpcClient
 from ..openrgb_bridge import selector_matches
 from ..sensors import METRICS
+from . import theme
 from .layout_editor import LayoutEditor
 from ..devices import thermalright as tr
 from .widgets import Card, ColorButton, CurveEditor, LedPreview, Mc3Preview, StatTile
-
-STYLE = """
-* { font-size: 13px; color: #e6e9ef; }
-QMainWindow, QWidget#page, QScrollArea, QScrollArea > QWidget > QWidget { background: #0d1117; }
-QListWidget#nav { background: #090c10; border: none; padding-top: 12px; }
-QListWidget#nav::item { padding: 12px 18px; border-left: 3px solid transparent; }
-QListWidget#nav::item:selected { background: #151b24; border-left: 3px solid #00d1ff; color: #ffffff; }
-QListWidget { background: #11151c; border: 1px solid #222a35; border-radius: 8px; }
-QListWidget::item { padding: 8px; }
-QListWidget::item:selected { background: #1b2430; color: #00d1ff; }
-QFrame#card, QFrame#tile { background: #131922; border: 1px solid #222a35; border-radius: 12px; }
-QLabel#cardTitle { font-size: 15px; font-weight: 600; color: #ffffff; }
-QLabel#tileLabel { color: #8892a0; font-size: 11px; font-weight: 600; letter-spacing: 1px; }
-QLabel#tileValue { font-size: 30px; font-weight: 700; color: #ffffff; }
-QLabel#tileUnit { color: #00d1ff; font-size: 14px; padding-bottom: 5px; }
-QLabel#h1 { font-size: 22px; font-weight: 700; color: #ffffff; }
-QLabel#muted { color: #8892a0; }
-QLabel#banner { background: #3a1d1d; border: 1px solid #7a3030; border-radius: 8px; padding: 10px; color: #ffd0d0; }
-QPushButton { background: #1b2430; border: 1px solid #2d3848; border-radius: 8px; padding: 7px 14px; }
-QPushButton:hover { border-color: #00d1ff; }
-QPushButton#primary { background: #00a7cc; border: none; color: #001018; font-weight: 700; }
-QPushButton#primary:hover { background: #00d1ff; }
-QComboBox, QLineEdit, QSpinBox { background: #11151c; border: 1px solid #2d3848; border-radius: 6px; padding: 5px 8px; }
-QComboBox QAbstractItemView { background: #11151c; selection-background-color: #1b2430; }
-QSlider::groove:horizontal { height: 6px; background: #222a35; border-radius: 3px; }
-QSlider::sub-page:horizontal { background: #00a7cc; border-radius: 3px; }
-QSlider::handle:horizontal { background: #ffffff; width: 16px; margin: -6px 0; border-radius: 8px; }
-QCheckBox::indicator { width: 16px; height: 16px; }
-QScrollBar:vertical, QScrollBar:horizontal { background: #0d1117; width: 10px; height: 10px; margin: 0; }
-QScrollBar::handle { background: #2d3848; border-radius: 5px; min-height: 24px; min-width: 24px; }
-QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; }
-QScrollBar::add-page, QScrollBar::sub-page { background: none; }
-"""
 
 
 def slider(lo: int, hi: int, value: int) -> QSlider:
@@ -147,8 +115,14 @@ class OverviewPage(Page):
         self.devices.body.addWidget(self.dev_list)
         self.body.addWidget(self.devices)
         self.body.addStretch()
+        self._last_status: dict | None = None
+        if theme.manager():
+            theme.manager().changed.connect(lambda _name: self._last_status is not None and self.on_status(self._last_status))
 
     def on_status(self, st: dict) -> None:
+        self._last_status = st
+        t = theme.tokens()
+        muted, warning, error = t["muted"], t["warning"], t["error"]
         v = st.get("values", {})
         for m, t in self.tiles.items():
             t.set(v.get(m))
@@ -172,16 +146,16 @@ class OverviewPage(Page):
                 bits.append(f"RAM cooler · model byte {d.get('pm')} ({d.get('identified')})")
             kind = {"wireless": "Wireless", "lcd": "LCD", "ledring": "ARGB", "openrgb": "OpenRGB",
                     "thermalright": "Thermalright"}.get(d["type"], d["type"])
-            rows.append(f"<p><b>{d['display']}</b> <span style='color:#8892a0'>· {kind} · {' · '.join(bits)}</span></p>")
+            rows.append(f"<p><b>{d['display']}</b> <span style='color:{muted}'>· {kind} · {' · '.join(bits)}</span></p>")
         if w.get("present"):
-            rows.insert(0, f"<p style='color:#8892a0'>Wireless dongle: master {w['master']}, channel {w['channel']}</p>")
+            rows.insert(0, f"<p style='color:{muted}'>Wireless dongle: master {w['master']}, channel {w['channel']}</p>")
             for u in w.get("unbound", []):
-                rows.append(f"<p style='color:#ffb86b'>{u['name']} {u['id']} is bound to another dongle ({u['master']}). Pair it once in L-Connect 3 to control it here.</p>")
+                rows.append(f"<p style='color:{warning}'>{u['name']} {u['id']} is bound to another dongle ({u['master']}). Pair it once in L-Connect 3 to control it here.</p>")
         o = st.get("openrgb", {})
         if not o.get("connected") and o.get("error"):
-            rows.append(f"<p style='color:#8892a0'>{o['error']}</p>")
+            rows.append(f"<p style='color:{muted}'>{o['error']}</p>")
         for e in st.get("errors", {}).values():
-            rows.append(f"<p style='color:#ff7b7b'>⚠ {e}</p>")
+            rows.append(f"<p style='color:{error}'>⚠ {e}</p>")
         self.dev_list.setText("".join(rows) or "No Lian Li devices found. Check the USB cables and udev rules (see README).")
 
 
@@ -987,6 +961,27 @@ class SettingsPage(Page):
         s.body.addLayout(sf)
         self.body.addWidget(s)
 
+        a = Card("Appearance")
+        af = QFormLayout()
+        self.theme_combo = QComboBox()
+        for key in theme.CHOICES:
+            self.theme_combo.addItem(theme.LABELS[key], key)
+        self.theme_note = QLabel("")
+        self.theme_note.setObjectName("muted")
+        self.theme_note.setWordWrap(True)
+        af.addRow("Theme", self.theme_combo)
+        af.addRow(self.theme_note)
+        a.body.addLayout(af)
+        self.body.addWidget(a)
+        mgr = theme.manager()
+        if mgr:
+            self.theme_combo.setCurrentIndex(max(0, self.theme_combo.findData(mgr.choice)))
+            self.theme_combo.currentIndexChanged.connect(lambda _i: mgr.set_choice(self.theme_combo.currentData()))
+            mgr.changed.connect(lambda _name: self._theme_note())
+            self._theme_note()
+        else:
+            a.hide()
+
         d = Card("Service")
         dl = QHBoxLayout()
         self.svc_label = QLabel("")
@@ -1074,6 +1069,20 @@ class SettingsPage(Page):
         self.app.cfg["sensors"] = {"cpu_temp": self.cpu_src.currentText(), "gpu_temp": self.gpu_src.currentText()}
         self.app.push_config()
 
+    def _theme_note(self) -> None:
+        mgr = theme.manager()
+        name = theme.LABELS[mgr.name]
+        if theme.env_overrides():
+            text = f"Showing {name.lower()}, set by LCONNECT_THEME for this run."
+            self.theme_combo.setEnabled(False)
+        elif mgr.choice == "system":
+            sys_scheme = theme.system_scheme()
+            text = (f"Your desktop prefers {sys_scheme}, so LConnect is {name.lower()}." if sys_scheme
+                    else "Your desktop doesn't say whether it prefers light or dark, so LConnect stays dark.")
+        else:
+            text = "Saved for this computer. The change applies straight away."
+        self.theme_note.setText(text)
+
     def _systemctl(self, *args) -> None:
         r = subprocess.run(["systemctl", "--user", *args], capture_output=True, text=True)
         QMessageBox.information(self, "systemd", (r.stdout + r.stderr).strip() or "Done")
@@ -1133,6 +1142,12 @@ class MainWindow(QMainWindow):
         self.timer.start(1500)
         QTimer.singleShot(0, self.refresh)
         self._tray()
+
+    def changeEvent(self, ev) -> None:
+        # Pick up a desktop light/dark switch the platform didn't announce.
+        if ev.type() == QEvent.ActivationChange and self.isActiveWindow() and theme.manager():
+            theme.manager().refresh_soon()
+        super().changeEvent(ev)
 
     def _tray(self) -> None:
         if not QSystemTrayIcon.isSystemTrayAvailable():
@@ -1196,11 +1211,16 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(2000, self.refresh)
 
 
-def main() -> None:
-    app = QApplication(sys.argv)
+def create_app(argv: list[str]) -> QApplication:
+    app = QApplication(argv)
     app.setApplicationName("LConnect")
     app.setDesktopFileName("lconnect")
-    app.setStyleSheet(STYLE)
+    app.theme = theme.ThemeManager(app)
+    return app
+
+
+def main() -> None:
+    app = create_app(sys.argv)
     icon = QIcon.fromTheme("lconnect", QIcon(os.path.join(os.path.dirname(__file__), "icon.svg")))
     app.setWindowIcon(icon)
     w = MainWindow()

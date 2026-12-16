@@ -23,6 +23,7 @@ It has three parts: a background daemon that owns the USB devices, a Qt control 
 | RGB | Static, breathing, colour cycle, rainbow, rainbow wave, spin, meteor, wave, twinkle and gradient. Effects can be global or per device. Wireless fans play the effect loop on their own once it's uploaded |
 | OpenRGB | The OpenRGB devices you pick (RAM, keyboard, GPU...) appear in the Lighting page and can follow the global effect |
 | RAM cooler | Thermalright MC-3 Digital (USB 0416:8001): TRCC's colour modes, brightness, and the four-digit display showing memory temperature, speed or GB used, or cycling through them |
+| App | Dark and light themes; by default the window follows your desktop's light/dark preference |
 
 ## Install
 
@@ -91,7 +92,17 @@ A list saved from the GUI takes precedence over the NixOS option. Devices you do
 
 ## Using it
 
-The GUI has six pages: **Overview** (sensors and devices), **Cooling** (modes and a drag-and-drop curve editor), **Lighting** (effects with a live preview), **Screens** (LCD content with a preview), **RAM cooler** (Thermalright MC-3 Digital) and **Settings** (OpenRGB and temperature sources).
+The GUI has six pages: **Overview** (sensors and devices), **Cooling** (modes and a drag-and-drop curve editor), **Lighting** (effects with a live preview), **Screens** (LCD content with a preview), **RAM cooler** (Thermalright MC-3 Digital) and **Settings** (OpenRGB, temperature sources and the theme).
+
+### Dark and light theme
+
+Settings → Appearance picks **Follow the desktop**, **Dark** or **Light**. The choice applies straight away and is saved in `~/.config/lconnect/gui.json` (not in `config.json`, so a NixOS-managed config isn't touched). `LCONNECT_THEME=dark|light|system` overrides it for one run.
+
+To follow the desktop, LConnect asks Qt, then the XDG desktop portal (`org.freedesktop.appearance color-scheme`), then `$GTK_THEME` and GNOME's `color-scheme`/`gtk-theme` settings. If none of them say, it stays dark. On a Hyprland or other wlroots desktop the simplest way to say "dark" is through home-manager, with `xdg-desktop-portal-gtk` running:
+
+```nix
+dconf.settings."org/gnome/desktop/interface".color-scheme = "prefer-dark";
+```
 
 The CLI talks to the same daemon:
 

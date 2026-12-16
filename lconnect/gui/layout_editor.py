@@ -8,7 +8,7 @@ import os
 from PIL import Image
 from PIL.ImageQt import ImageQt
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QImage, QPainter, QPen
+from PySide6.QtGui import QImage, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -34,6 +34,7 @@ from PySide6.QtWidgets import (
 from .. import layout, render
 from ..effects import parse_color
 from ..sensors import METRICS
+from . import theme
 from .widgets import ColorButton
 
 CLOCK_FORMATS = ["%H:%M", "%H:%M:%S", "%I:%M %p", "%a %d %b", "%A", "%d/%m/%Y", "%B %d"]
@@ -97,7 +98,7 @@ class LayoutCanvas(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         p.setRenderHint(QPainter.SmoothPixmapTransform)
-        p.fillRect(self.rect(), QColor("#0b0e13"))
+        p.fillRect(self.rect(), theme.color("canvas"))
         if self.image is None:
             p.end()
             return
@@ -105,7 +106,7 @@ class LayoutCanvas(QWidget):
         lw, lh = self.lcd
         target = QRectF(ox, oy, lw * s, lh * s)
         p.drawImage(target, self.image)
-        p.setPen(QPen(QColor("#2d3848"), 1))
+        p.setPen(QPen(theme.color("border_strong"), 1))
         p.drawRect(target)
         if self.interactive:
             for i, (x0, y0, x1, y1) in enumerate(self.boxes):
@@ -113,17 +114,17 @@ class LayoutCanvas(QWidget):
                     continue
                 r = QRectF(ox + x0 * s, oy + y0 * s, (x1 - x0) * s, (y1 - y0) * s)
                 if i == self.current:
-                    p.setPen(QPen(QColor("#00d1ff"), 2))
+                    p.setPen(QPen(theme.color("accent"), 2))
                     p.drawRect(r)
                     m = self.mods[i]
                     ax, ay = ox + m["x"] * lw * s, oy + m["y"] * lh * s
-                    p.setBrush(QColor("#00d1ff"))
+                    p.setBrush(theme.color("accent"))
                     p.drawEllipse(QPointF(ax, ay), 4, 4)
                     p.setBrush(Qt.NoBrush)
                 else:
-                    p.setPen(QPen(QColor(255, 255, 255, 70), 1, Qt.DashLine))
+                    p.setPen(QPen(theme.color("box"), 1, Qt.DashLine))
                     p.drawRect(r)
-            p.setPen(QPen(QColor("#ff4fd8"), 1, Qt.DashLine))
+            p.setPen(QPen(theme.color("guide"), 1, Qt.DashLine))
             for axis, v in self.guides:
                 if axis == "x":
                     p.drawLine(QPointF(ox + v * s, oy), QPointF(ox + v * s, oy + lh * s))
