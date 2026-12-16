@@ -79,6 +79,9 @@ MODULE_DEFAULTS: dict = {
     "accent": None,         # None = the screen's accent colour
     "track": None,          # None = derived from the accent
     "bold": True,
+    "italic": False,
+    "font": "",             # font family key ("" = the layout's font, see render.FONT_FAMILIES)
+    "ring": None,           # gauge ring thickness, fraction of the diameter (None = style default)
     "label_size": None,     # label font as a fraction of the number font (None = style default)
     "width": 0.42,          # bar length (fraction of canvas width)
     "format": "%H:%M",      # clock (strftime)
@@ -94,17 +97,20 @@ VIDEO_EXTS = (".mp4", ".mkv", ".webm", ".mov", ".avi", ".m4v", ".mpg", ".mpeg", 
 # Gauge geometry, as fractions of the ring diameter.  "hero" matches the
 # classic single big gauge, "tile" the gauges of the wide 8.8" dashboard.
 _GAUGE = {
-    "hero": {"ring": 21 / 414, "value": (-0.0348, 115 / 414), "label": (-0.2319, 28 / 414), "unit": (0.1391, 28 / 414)},
-    "tile": {"ring": 1 / 14, "value": (-0.02, 0.30), "unit": (0.20, 0.09), "label": (0.43, 0.08)},
+    "hero": {"ring": 0.07, "value": (-0.0348, 115 / 414), "label": (-0.2319, 28 / 414), "unit": (0.1391, 28 / 414)},
+    "tile": {"ring": 0.105, "value": (-0.02, 0.30), "unit": (0.20, 0.09), "label": (0.43, 0.08)},
 }
 
 
 # ---------------------------------------------------------------------------
 # helpers
-def _font(size: int, bold: bool):
+def _font(size: float, bold: bool, m: dict | None = None):
+    """A font for module m: its italic flag and its font family (or the layout's)."""
     from .render import font  # late import: render imports this module
 
-    return font(max(6, int(size)), bool(bold))
+    italic = bool(m and m.get("italic"))
+    family = (m or {}).get("_family") or ""
+    return font(max(6, int(size)), bool(bold), italic, family)
 
 
 def _float(v, default: float, lo: float | None = None, hi: float | None = None) -> float:
@@ -150,6 +156,10 @@ def normalize_module(m: dict) -> dict:
             out["warn_above"] = float(out["warn_above"])
         except (TypeError, ValueError):
             out["warn_above"] = None
+    if out["ring"] is not None:
+        out["ring"] = _float(out["ring"], 0.07, 0.01, 0.45)
+    out["italic"] = bool(out.get("italic"))
+    out["font"] = str(out.get("font") or "")
     if out["uppercase"] is None:
         out["uppercase"] = out["type"] == "gauge"
     out["metric"] = str(out.get("metric") or "cpu_temp")
@@ -195,6 +205,7 @@ class _Ctx:
         self.values = values
         self.now = now
         self.accent = _color(spec.get("accent"), "#00d1ff")
+        self.font = str(spec.get("font") or "")
 
 
 def _text_op(xy, text, fnt, fill, anchor, m):
@@ -232,7 +243,7 @@ def _draw_gauge(m, ctx):
     accent, color, track = _colors(m, ctx, v)
     label, val, unit = metric_text(m["metric"], v)
     g = _GAUGE[m["style"]]
-    width = max(2, int(round(D * g["ring"])))
+    width = max(2, int(round(D * (m["ring"] or g["ring"]))))
     frac = max(0.0, min(1.0, gauge_fraction(m["metric"], v)))
     unit_col = _color(m["unit_color"], accent)
     label_col = _color(m["label_color"], "#aab4c3")
@@ -248,13 +259,13 @@ def _draw_gauge(m, ctx):
     ops.append(ring)
     c = D / 2
     oy, fs = g["value"]
-    ops.append(_text_op((c, c + oy * D), val, _font(fs * D, m["bold"]), color, "mm", m))
+    ops.append(_text_op((c, c + oy * D), val, _font(fs * D, m["bold"], m), color, "mm", m))
     if m["show_unit"] and unit:
         oy, fs = g["unit"]
-        ops.append(_text_op((c, c + oy * D), unit, _font(fs * D, False), unit_col, "mm", m))
+        ops.append(_text_op((c, c + oy * D), unit, _font(fs * D, False, m), unit_col, "mm", m))
     if m["show_label"]:
         oy, fs = g["label"]
-        ops.append(_text_op((c, c + oy * D), _label(m, label), _font(fs * D, True), label_col, "mm", m))
+        ops.append(_text_op((c, c + oy * D), _label(m, label), _font(fs * D, True, m), label_col, "mm", m))
     return D, D, ops
 
 
@@ -266,11 +277,11 @@ def _draw_value(m, ctx):
     label = _label(m, label)
     unit_col = _color(m["unit_color"], color)
     label_col = _color(m["label_color"], "#aab4c3")
-    nf = _font(fs, m["bold"])
+    nf = _font(fs, m["bold"], m)
     ops = []
     if m["style"] == "inline":
-        lf = _font(fs * (m["label_size"] or 0.45), True)
-        uf = _font(fs * 0.32, m["bold"])
+        lf = _font(fs * (m["label_size"] or 0.45), True, m)
+        uf = _font(fs * 0.32, m["bold"], m)
         gap = fs * 0.18
         lw = lf.getlength(label) if m["show_label"] else 0
         nw = nf.getlength(val)
@@ -294,7 +305,7 @@ def _draw_value(m, ctx):
     if m["show_unit"] and unit in ("RPM", "MHz"):
         num = f"{val} {unit}"
     lfs = fs * (m["label_size"] or 0.636)
-    lf = _font(lfs, False)
+    lf = _font(lfs, False, m)
     nw = nf.getlength(num)
     lw = lf.getlength(label) if m["show_label"] else 0
     w = max(nw, lw)
@@ -321,7 +332,7 @@ def _draw_bar(m, ctx):
     accent, color, track = _colors(m, ctx, v)
     label, val, unit = metric_text(m["metric"], v)
     label = _label(m, label)
-    lf = _font(fs, m["bold"])
+    lf = _font(fs, m["bold"], m)
     W = max(8, int(round(m["width"] * ctx.w)))
     thick = max(2, int(round(fs * 0.7)))
     gap = max(1, int(round(fs * 0.4)))
@@ -375,7 +386,7 @@ def _draw_clock(m, ctx):
             k = max(2, D / 44)
             d.ellipse((cx - k, cy - k, cx + k, cy + k), fill=accent)
         return D, D, [face]
-    fnt = _font(m["size"] * ctx.h, m["bold"])
+    fnt = _font(m["size"] * ctx.h, m["bold"], m)
     try:
         text = ctx.now.strftime(m["format"])
     except ValueError:
@@ -385,7 +396,7 @@ def _draw_clock(m, ctx):
 
 
 def _draw_text(m, ctx):
-    fnt = _font(m["size"] * ctx.h, m["bold"])
+    fnt = _font(m["size"] * ctx.h, m["bold"], m)
     lines = (m["text"] or " ").split("\n")
     lh = _line_h(fnt)
     w = max(fnt.getlength(s) for s in lines)
@@ -528,6 +539,7 @@ def render_overlay(size: tuple[int, int], spec: dict, values: dict, now: _dt.dat
     d = ImageDraw.Draw(img)
     boxes = []
     for m in modules_for(size, spec):
+        m["_family"] = m["font"] or ctx.font
         try:
             bw, bh, ops = _DRAW[m["type"]](m, ctx)
             ox, oy = place(m, bw, bh, size)

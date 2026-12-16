@@ -33,9 +33,24 @@ MODES = {
 }
 
 
-@lru_cache(maxsize=64)
-def font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont:
-    path = _font_path(bold)
+# Font families the LCD can use.  "" is the default sans-serif (DejaVu Sans on
+# NixOS).  Any other value is looked up as a fontconfig family name.
+FONT_FAMILIES = {
+    "": "Default (sans)",
+    "jetbrains": "JetBrains Mono Nerd Font",
+}
+# family key -> (file name pattern, fontconfig family name)
+_FONT_FILES = {
+    "jetbrains": ("JetBrainsMonoNerdFont-{style}.ttf", "JetBrainsMono Nerd Font"),
+}
+_STYLE = {(False, False): "Regular", (True, False): "Bold", (False, True): "Italic", (True, True): "BoldItalic"}
+_DEJAVU = {(False, False): "DejaVuSans.ttf", (True, False): "DejaVuSans-Bold.ttf",
+           (False, True): "DejaVuSans-Oblique.ttf", (True, True): "DejaVuSans-BoldOblique.ttf"}
+
+
+@lru_cache(maxsize=128)
+def font(size: int, bold: bool = False, italic: bool = False, family: str = "") -> ImageFont.FreeTypeFont:
+    path = _font_path(bool(bold), bool(italic), family or "")
     if path:
         try:
             return ImageFont.truetype(path, size)
@@ -44,25 +59,65 @@ def font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont:
     return ImageFont.load_default(size=size)
 
 
-@lru_cache(maxsize=4)
-def _font_path(bold: bool) -> str | None:
-    env = os.environ.get("LCONNECT_FONT_BOLD" if bold else "LCONNECT_FONT")
+def _fc_match(pattern: str, want_family: str | None = None) -> str | None:
+    if not shutil.which("fc-match"):
+        return None
+    try:
+        out = subprocess.run(["fc-match", "-f", "%{file}\n%{family}", pattern],
+                             capture_output=True, text=True, timeout=3).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    path, _, fam = out.partition("\n")
+    if not path or not os.path.exists(path):
+        return None
+    if want_family and want_family.lower().replace(" ", "") not in fam.lower().replace(" ", ""):
+        return None  # fontconfig fell back to some other family
+    return path
+
+
+def _font_dirs() -> list[str]:
+    dirs = [d for d in os.environ.get("LCONNECT_FONT_DIRS", "").split(os.pathsep) if d]
+    return dirs + [os.path.expanduser("~/.local/share/fonts"), os.path.expanduser("~/.fonts"),
+                   "/usr/share/fonts", "/usr/local/share/fonts", "/run/current-system/sw/share/X11/fonts"]
+
+
+def _find_file(name: str) -> str | None:
+    for base in _font_dirs():
+        if not os.path.isdir(base):
+            continue
+        direct = os.path.join(base, name)
+        if os.path.exists(direct):
+            return direct
+        for root, _dirs, files in os.walk(base, followlinks=True):
+            if name in files:
+                return os.path.join(root, name)
+    return None
+
+
+@lru_cache(maxsize=32)
+def _font_path(bold: bool, italic: bool, family: str = "") -> str | None:
+    if family not in ("", "sans", "default"):
+        pattern, fc_name = _FONT_FILES.get(family, (None, family))
+        path = _find_file(pattern.format(style=_STYLE[bold, italic])) if pattern else None
+        if not path:
+            style = " ".join(w for w, on in (("Bold", bold), ("Italic", italic)) if on) or "Regular"
+            path = _fc_match(f"{fc_name}:style={style}", fc_name)
+        if path:
+            return path
+        log.warning("LCD font %r not found, using the default font", family)
+    suffix = ("_BOLD" if bold else "") + ("_ITALIC" if italic else "")
+    env = os.environ.get("LCONNECT_FONT" + suffix)
     if env and os.path.exists(env):
         return env
-    if shutil.which("fc-match"):
-        pattern = "sans-serif:bold" if bold else "sans-serif"
-        try:
-            out = subprocess.run(["fc-match", "-f", "%{file}", pattern], capture_output=True, text=True, timeout=3).stdout
-            if out and os.path.exists(out):
-                return out
-        except (OSError, subprocess.SubprocessError):
-            pass
-    for cand in (
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-        "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf" if bold else "/usr/share/fonts/TTF/DejaVuSans.ttf",
-    ):
+    path = _fc_match("sans-serif" + (":bold" if bold else "") + (":italic" if italic else ""))
+    if path:
+        return path
+    for d in ("/usr/share/fonts/truetype/dejavu", "/usr/share/fonts/TTF", "/usr/share/fonts/dejavu"):
+        cand = os.path.join(d, _DEJAVU[bold, italic])
         if os.path.exists(cand):
             return cand
+    if italic:  # no italic face: upright is better than the bitmap fallback
+        return _font_path(bold, False, "")
     return None
 
 

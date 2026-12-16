@@ -136,6 +136,8 @@ def cmd_screen(args) -> None:
                 s["bg_dim"] = max(0, min(80, args.dim))
             if args.layout is not None:
                 s["modules"] = _read_layout(args.layout)
+            if args.font is not None:
+                s["font"] = "" if args.font in ("default", "sans") else args.font
     _update_config(mut)
 
 
@@ -275,6 +277,9 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--layout", metavar="NAME|FILE",
                    help="sensors mode: module layout: a preset (classic, ink_panels, top_stats, corner_clock) "
                         "or a JSON file with a module list")
+    p.add_argument("--font", metavar="NAME",
+                   help="sensors mode: font for the layout: jetbrains (JetBrains Mono Nerd Font), "
+                        "default, or any installed font family")
     p.set_defaults(fn=cmd_screen)
 
     p = sub.add_parser("config", help="print the config file path or contents")

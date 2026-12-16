@@ -273,6 +273,11 @@ class LayoutEditor(QWidget):
         bgf = QFormLayout()
         bgf.addRow("Background", bgrow)
         bgf.addRow("Darken it", dimrow)
+        self.font_combo = QComboBox()
+        for key, name in render.FONT_FAMILIES.items():
+            self.font_combo.addItem(name, key)
+        self.font_combo.currentIndexChanged.connect(lambda: self._loading or self._emit())
+        bgf.addRow("Font", self.font_combo)
         right.addLayout(bgf)
 
         # module list
@@ -341,7 +346,19 @@ class LayoutEditor(QWidget):
         self.width_label = QLabel("Length")
         sz.addWidget(self.width_label)
         sz.addWidget(self.w_width)
+        self.ring_label = QLabel("Ring")
+        self.w_ring = QSpinBox()
+        self.w_ring.setRange(0, 300)
+        self.w_ring.setSuffix(" px")
+        self.w_ring.setSpecialValueText("Auto")
+        self.w_ring.setToolTip("Thickness of the gauge ring (Auto follows the style)")
+        sz.addWidget(self.ring_label)
+        sz.addWidget(self.w_ring)
         sz.addStretch()
+        self.w_font = QComboBox()
+        self.w_font.addItem("Same as the layout", "")
+        for key, name in render.FONT_FAMILIES.items():
+            self.w_font.addItem(name, key or "sans")
         self.w_label = QLineEdit()
         self.w_label.setPlaceholderText("Sensor's own name")
         self.w_text = QLineEdit()
@@ -353,7 +370,8 @@ class LayoutEditor(QWidget):
         self.w_show_unit = QCheckBox("Unit")
         self.w_upper = QCheckBox("Capitals")
         self.w_bold = QCheckBox("Bold")
-        for w in (self.w_show_label, self.w_show_unit, self.w_upper, self.w_bold):
+        self.w_italic = QCheckBox("Italic")
+        for w in (self.w_show_label, self.w_show_unit, self.w_upper, self.w_bold, self.w_italic):
             checks.addWidget(w)
         checks.addStretch()
         cols = QHBoxLayout()
@@ -386,6 +404,7 @@ class LayoutEditor(QWidget):
         f.addRow("Position", pos)
         f.addRow("Size", sz)
         f.addRow("Label", self.w_label)
+        f.addRow("Font", self.w_font)
         f.addRow("Text", self.w_text)
         f.addRow("Format", self.w_format)
         f.addRow("Show", checks)
@@ -422,13 +441,13 @@ class LayoutEditor(QWidget):
         self.w_x.valueChanged.connect(lambda v: self._set("x", v / self.lcd[0]))
         self.w_y.valueChanged.connect(lambda v: self._set("y", v / self.lcd[1]))
         self.w_anchor.currentIndexChanged.connect(self._anchor_changed)
-        self.w_size.valueChanged.connect(lambda v: self._set("size", v / self.lcd[1]))
+        self.w_size.valueChanged.connect(self._size_changed)
         self.w_width.valueChanged.connect(lambda v: self._set("width", v / self.lcd[0]))
         self.w_label.editingFinished.connect(lambda: self._set("label", self.w_label.text()))
         self.w_text.editingFinished.connect(lambda: self._set("text", self.w_text.text().replace("\\n", "\n")))
         self.w_format.currentTextChanged.connect(lambda t: self._set("format", t))
         for key, w in (("show_label", self.w_show_label), ("show_unit", self.w_show_unit), ("uppercase", self.w_upper),
-                       ("bold", self.w_bold), ("shadow", self.w_shadow)):
+                       ("bold", self.w_bold), ("italic", self.w_italic), ("shadow", self.w_shadow)):
             w.toggled.connect(lambda on, key=key: self._set(key, on))
         for key, w in (("color", self.w_color), ("label_color", self.w_label_color), ("shadow_color", self.w_shadow_color),
                        ("warn_color", self.w_warn_color)):
@@ -436,6 +455,8 @@ class LayoutEditor(QWidget):
         self.w_accent.changed.connect(lambda c: (self.w_accent_auto.setChecked(False), self._set("accent", c)))
         self.w_accent_auto.toggled.connect(lambda on: self._set("accent", None if on else self.w_accent.color))
         self.w_warn.valueChanged.connect(lambda v: self._set("warn_above", None if v < 0 else v))
+        self.w_ring.valueChanged.connect(self._ring_changed)
+        self.w_font.currentIndexChanged.connect(lambda: self._set("font", self.w_font.currentData() or ""))
         self._sync_props()
 
     # state -----------------------------------------------------------------
@@ -446,6 +467,7 @@ class LayoutEditor(QWidget):
         self.mods = copy.deepcopy(mods) if isinstance(mods, list) else None
         self.bg_path.setText(spec.get("bg_path") or "")
         self.bg_dim.setValue(int(spec.get("bg_dim") or 0))
+        self._select_font(self.font_combo, spec.get("font") or "")
         self._loading = False
         self.refresh()
         self.list.setCurrentRow(0 if self.list.count() else -1)
@@ -461,6 +483,30 @@ class LayoutEditor(QWidget):
 
     def background(self) -> tuple[str, int]:
         return self.bg_path.text().strip(), self.bg_dim.value()
+
+    def font_family(self) -> str:
+        return self.font_combo.currentData() or ""
+
+    @staticmethod
+    def _select_font(combo: QComboBox, key: str) -> None:
+        i = combo.findData(key)
+        if i < 0:  # a family typed into the config by hand
+            combo.addItem(key, key)
+            i = combo.count() - 1
+        combo.setCurrentIndex(i)
+
+    def _ring_changed(self, v: int) -> None:
+        shown, i = self._shown(), self.list.currentRow()
+        if self._loading or not 0 <= i < len(shown):
+            return
+        diameter = max(1.0, shown[i]["size"] * self.lcd[1])
+        self._set("ring", None if v <= 0 else round(v / diameter, 4))
+
+    def _show_ring(self, m: dict) -> None:
+        """Ring thickness in screen pixels (0 shows as Auto)."""
+        was, self._loading = self._loading, True
+        self.w_ring.setValue(0 if m["ring"] is None else round(m["ring"] * m["size"] * self.lcd[1]))
+        self._loading = was
 
     def _shown(self) -> list[dict]:
         return layout.modules_for(self.lcd, self.spec_fn())
@@ -541,6 +587,12 @@ class LayoutEditor(QWidget):
             return
         self.mods[i][key] = value
         self._emit()
+
+    def _size_changed(self, v: int) -> None:
+        self._set("size", v / self.lcd[1])
+        shown, i = self._shown(), self.list.currentRow()
+        if not self._loading and 0 <= i < len(shown):
+            self._show_ring(shown[i])  # the ring scales with the gauge
 
     def _select(self, row: int) -> None:
         self.canvas.current = row
@@ -709,6 +761,9 @@ class LayoutEditor(QWidget):
             self.w_show_unit.setChecked(m["show_unit"])
             self.w_upper.setChecked(bool(m["uppercase"]))
             self.w_bold.setChecked(bool(m["bold"]))
+            self.w_italic.setChecked(bool(m["italic"]))
+            self._select_font(self.w_font, m["font"])
+            self.w_ring.setValue(0 if m["ring"] is None else round(m["ring"] * m["size"] * self.lcd[1]))
             self.w_shadow.setChecked(bool(m["shadow"]))
             self.w_color.set_color(m["color"])
             self.w_label_color.set_color(m["label_color"])
@@ -736,5 +791,10 @@ class LayoutEditor(QWidget):
         self.w_width.setVisible(t == "bar")
         self.width_label.setVisible(t == "bar")
         self.w_color.setEnabled(t != "line")
-        self.w_bold.setEnabled(t not in ("line",) and not (t == "clock" and m["style"] == "analog"))
+        texty = t not in ("line",) and not (t == "clock" and m["style"] == "analog")
+        self.w_bold.setEnabled(texty)
+        self.w_italic.setEnabled(texty)
+        self.props_form.setRowVisible(self.w_font, texty)
+        self.w_ring.setVisible(t == "gauge")
+        self.ring_label.setVisible(t == "gauge")
         self.w_shadow.setEnabled(t != "line")

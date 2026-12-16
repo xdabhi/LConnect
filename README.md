@@ -102,13 +102,13 @@ lconnect light all rainbow_wave -s 40
 lconnect light <id> static -c '#00e5ff'
 lconnect screen <lcd-id> gif ~/Pictures/loop.gif
 lconnect screen <lcd-id> sensors
-lconnect screen <lcd-id> sensors --layout ink_panels --background ~/Videos/ink.mp4 --dim 20
+lconnect screen <lcd-id> sensors --layout ink_panels --background ~/Videos/ink.mp4 --dim 20 --font jetbrains
 lconnect diag --test-pattern             # probe hardware directly (stop the daemon first)
 ```
 
 ### LCD layouts
 
-In sensors mode each piece of the screen is a module that you can move. On the **Screens** page, drag a module on the preview to place it (it snaps to the edges, the centre and other modules; hold Alt to place freely), scroll over it to resize, or type exact numbers in the panel beside it. Arrow keys nudge the selected module by one pixel, Shift+arrow by ten. **Add…** adds a gauge, readout, bar, clock, text or divider line, and **Start from…** loads a preset. The background can be a picture, an animated GIF or a video, with a slider to darken it so the text stays readable.
+In sensors mode each piece of the screen is a module that you can move. On the **Screens** page, drag a module on the preview to place it (it snaps to the edges, the centre and other modules; hold Alt to place freely), scroll over it to resize, or type exact numbers in the panel beside it. Arrow keys nudge the selected module by one pixel, Shift+arrow by ten. **Add…** adds a gauge, readout, bar, clock, text or divider line, and **Start from…** loads a preset. The background can be a picture, an animated GIF or a video, with a slider to darken it so the text stays readable. **Font** sets the font for the whole layout (the Nix package ships JetBrains Mono Nerd Font); each module can override it and turn on **Bold** and **Italic**. Gauges have a **Ring** thickness, where Auto follows the style.
 
 A screen without a `modules` list keeps the classic layout (one big gauge with up to three small readouts), so existing configs look the same. A custom layout is stored in the screen's config:
 
@@ -118,14 +118,17 @@ A screen without a `modules` list keeps the classic layout (one big gauge with u
   {"type": "bar", "metric": "gpu_load", "x": 0.05, "y": 0.9, "anchor": "lb", "size": 0.03, "width": 0.9}
 ],
 "bg_path": "/home/me/Videos/ink.mp4",
-"bg_dim": 20
+"bg_dim": 20,
+"font": "jetbrains"
 ```
 
 - `x`, `y`: where the module's anchor point sits, as a fraction of the screen width and height (0 to 1).
 - `anchor`: which point of the module that is: `l`/`m`/`r` then `t`/`m`/`b`, so `lt` is the top-left corner and `mm` the centre.
 - `size`: height as a fraction of the screen height (gauges, text and clocks scale from it); `width` sets a bar's or line's length.
 - Types and styles: `gauge` (`hero`, `tile`), `value` (`stack`, `above`, `inline`), `bar`, `clock` (`digital` with a strftime `format`, `analog`), `text`, `line` (`v`, `h`).
-- Optional: `label`, `show_label`, `show_unit`, `uppercase`, `bold`, `color`, `label_color`, `unit_color`, `accent`, `track`, `label_size`, `shadow`, `shadow_color`, `warn_above` with `warn_color`.
+- `font`: `jetbrains`, `sans` or any installed font family; empty means the screen's `font`. `italic` and `bold` pick the face.
+- `ring`: gauge ring thickness as a fraction of the gauge's diameter (default 0.07 for `hero`, 0.105 for `tile`).
+- Optional: `label`, `show_label`, `show_unit`, `uppercase`, `color`, `label_color`, `unit_color`, `accent`, `track`, `label_size`, `shadow`, `shadow_color`, `warn_above` with `warn_color`.
 
 Presets: `classic`, `ink_panels`, `top_stats`, `corner_clock`. `--layout` also takes a JSON file holding a module list (or an object with `modules`), and `--background ''` removes the background.
 

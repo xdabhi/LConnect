@@ -54,6 +54,9 @@ DEFAULT_SCREEN = {
     # Optional image/GIF/video behind the modules, and how much to darken it (%)
     "bg_path": "",
     "bg_dim": 0,
+    # Font for every module that doesn't pick its own ("" = default sans,
+    # "jetbrains" = JetBrains Mono Nerd Font, or a fontconfig family name)
+    "font": "",
 }
 
 

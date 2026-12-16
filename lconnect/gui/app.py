@@ -722,9 +722,9 @@ class ScreensPage(Page):
     def _layout_fields(self) -> dict:
         ed = getattr(self, "layout_editor", None)
         if ed is None:  # still being built
-            return {"modules": None, "bg_path": "", "bg_dim": 0}
+            return {"modules": None, "bg_path": "", "bg_dim": 0, "font": ""}
         path, dim = ed.background()
-        return {"modules": ed.modules(), "bg_path": path, "bg_dim": dim}
+        return {"modules": ed.modules(), "bg_path": path, "bg_dim": dim, "font": ed.font_family()}
 
     def _render_preview(self, *_):
         d = self._current()

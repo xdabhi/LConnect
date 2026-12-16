@@ -3,10 +3,23 @@
 , ffmpeg-headless
 , fontconfig
 , dejavu_fonts
+, nerd-fonts
+, runCommand
 , qt6
 , withGui ? true
 }:
 
+let
+  # Only the four JetBrains Mono faces the LCD uses, so the package doesn't
+  # pull the whole Nerd Font family (over 200 MB) into its closure.
+  lcdFonts = runCommand "lconnect-lcd-fonts" { } ''
+    mkdir -p $out
+    for style in Regular Bold Italic BoldItalic; do
+      cp ${nerd-fonts.jetbrains-mono}/share/fonts/truetype/NerdFonts/JetBrainsMono/JetBrainsMonoNerdFont-$style.ttf $out/
+    done
+  '';
+  dejavu = "${dejavu_fonts}/share/fonts/truetype";
+in
 python3Packages.buildPythonApplication {
   pname = "lconnect";
   version = "0.1.0";
@@ -33,8 +46,11 @@ python3Packages.buildPythonApplication {
   # wrapQtAppsHook switches to) do not word-split their arguments.
   makeWrapperArgs = [
     "--prefix" "PATH" ":" (lib.makeBinPath [ ffmpeg-headless fontconfig ])
-    "--set-default" "LCONNECT_FONT" "${dejavu_fonts}/share/fonts/truetype/DejaVuSans.ttf"
-    "--set-default" "LCONNECT_FONT_BOLD" "${dejavu_fonts}/share/fonts/truetype/DejaVuSans-Bold.ttf"
+    "--set-default" "LCONNECT_FONT" "${dejavu}/DejaVuSans.ttf"
+    "--set-default" "LCONNECT_FONT_BOLD" "${dejavu}/DejaVuSans-Bold.ttf"
+    "--set-default" "LCONNECT_FONT_ITALIC" "${dejavu}/DejaVuSans-Oblique.ttf"
+    "--set-default" "LCONNECT_FONT_BOLD_ITALIC" "${dejavu}/DejaVuSans-BoldOblique.ttf"
+    "--prefix" "LCONNECT_FONT_DIRS" ":" "${lcdFonts}"
   ];
 
   preFixup = lib.optionalString withGui ''

@@ -15,7 +15,8 @@ NOW = dt.datetime(2026, 12, 16, 21, 45, 30)
 
 
 def _classic_reference(size, spec, values):
-    """The square-panel dashboard as drawn before layouts existed (copied from render.py)."""
+    """The square-panel dashboard as drawn before layouts existed (copied from render.py),
+    with the gauge ring at its new thickness."""
     w, h = size
     bg = parse_color(spec.get("background") or "#05070c")
     accent = parse_color(spec.get("accent") or "#00d1ff")
@@ -26,9 +27,10 @@ def _classic_reference(size, spec, values):
     m0 = metrics[0]
     pad = int(w * 0.07)
     box = (pad, pad, w - pad, h - pad)
-    d.arc(box, 135, 405, fill=track, width=int(w * 0.045))
+    ring = round((w - 2 * pad) * 0.07)  # was int(w * 0.045); thickened to match L-Connect 3
+    d.arc(box, 135, 405, fill=track, width=ring)
     frac = max(0.0, min(1.0, gauge_fraction(m0, values.get(m0))))
-    d.arc(box, 135, 135 + 270 * frac, fill=accent, width=int(w * 0.045))
+    d.arc(box, 135, 135 + 270 * frac, fill=accent, width=ring)
     label, val, unit = metric_text(m0, values.get(m0))
     d.text((w / 2, h * 0.30), label.upper(), font=render.font(int(h * 0.06), True), fill=(170, 180, 195), anchor="mm")
     d.text((w / 2, h * 0.47), val, font=render.font(int(h * 0.24), True), fill=(255, 255, 255), anchor="mm")
@@ -186,3 +188,51 @@ def test_cli_layout_argument(tmp_path):
         cli._read_layout(str(f))
     with pytest.raises(SystemExit):
         cli._read_layout(str(tmp_path / "missing.json"))
+
+
+def test_italic_and_font_family_pick_the_right_face(monkeypatch, tmp_path):
+    from lconnect.render import _font_path, font
+
+    for f in (_font_path, font):
+        f.cache_clear()
+    # fake font files: the face is told apart by its file name
+    src = render._font_path(False, False, "")
+    if not src:
+        import pytest
+
+        pytest.skip("no TrueType font on this machine")
+    for style in ("Regular", "Bold", "Italic", "BoldItalic"):
+        (tmp_path / f"JetBrainsMonoNerdFont-{style}.ttf").write_bytes(open(src, "rb").read())
+    monkeypatch.setenv("LCONNECT_FONT_DIRS", str(tmp_path))
+    _font_path.cache_clear()
+    assert _font_path(True, True, "jetbrains").endswith("JetBrainsMonoNerdFont-BoldItalic.ttf")
+    assert _font_path(False, True, "jetbrains").endswith("JetBrainsMonoNerdFont-Italic.ttf")
+    # the layout's font reaches the modules unless a module picks its own
+    seen = []
+    real = render.font
+    monkeypatch.setattr(render, "font", lambda *a: seen.append(a) or real(*a))
+    spec = {"font": "jetbrains", "modules": [
+        {"type": "text", "text": "a", "italic": True},
+        {"type": "text", "text": "b", "font": "sans", "bold": False}]}
+    layout.render_overlay((480, 480), spec, {}, NOW)
+    assert seen[0][1:] == (True, True, "jetbrains") and seen[1][1:] == (False, False, "sans")
+    # an unknown family falls back to the default font instead of failing
+    monkeypatch.setattr(render, "_fc_match", lambda *a, **k: None)
+    _font_path.cache_clear()
+    assert _font_path(False, False, "No Such Font") == _font_path(False, False, "")
+    _font_path.cache_clear()
+
+
+def test_gauge_ring_thickness():
+    def ring_px(mod):
+        spec = {"background": "#000000", "accent": "#ff0000", "modules": [
+            {"type": "gauge", "metric": "cpu_load", "x": 0, "y": 0, "anchor": "lt", "size": 0.5,
+             "show_label": False, "show_unit": False, "color": "#000000", **mod}]}
+        img = render.render_dashboard((480, 480), spec, {"cpu_load": 100}, NOW)
+        # count red pixels down the left edge of the ring, through its middle row
+        return sum(1 for x in range(0, 120) if img.getpixel((x, 120))[0] > 128)
+
+    assert ring_px({"style": "tile"}) == round(240 * 0.105)
+    assert ring_px({"style": "hero"}) == round(240 * 0.07)
+    assert ring_px({"ring": 0.2}) == 48
+    assert layout.normalize_module({"ring": "x"})["ring"] == 0.07
