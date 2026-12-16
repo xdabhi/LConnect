@@ -252,7 +252,7 @@ class CoolingPage(Page):
         hint.setObjectName("muted")
         cc.body.addWidget(hint)
         self.body.addWidget(cc, 1)
-        self._ids: list[tuple[str, bool]] = []
+        self._ids: list[tuple[str, str]] = []
         self._values: dict = {}
 
     def _sensor_choices(self) -> list[str]:
@@ -281,16 +281,25 @@ class CoolingPage(Page):
 
     def on_status(self, st: dict) -> None:
         self._values = st.get("values", {})
-        ids = [(d["id"], bool(d.get("is_aio"))) for d in st.get("devices", []) if d["type"] == "wireless" or (d["type"] == "lcd" and d.get("is_aio") and not d.get("wireless_mode"))]
+        # An AIO gets two entries, its fans and its pump, each with its own settings.
+        ids: list[tuple[str, str]] = []
+        labels: list[str] = []
+        for d in st.get("devices", []):
+            if not (d["type"] == "wireless" or (d["type"] == "lcd" and d.get("is_aio") and not d.get("wireless_mode"))):
+                continue
+            fans = d.get("fan_count", 0) if d["type"] == "wireless" else 3
+            ids.append((d["id"], "fans"))
+            labels.append(f"{d['display']}  ({fans} {'radiator fans' if d.get('is_aio') else 'fans'})")
+            if d.get("is_aio"):
+                ids.append((d["id"], "pump"))
+                labels.append(f"{d['display']}  (pump)")
         if ids != self._ids:
             self._ids = ids
             cur = self.targets.currentRow()
             self.targets.blockSignals(True)
             self.targets.clear()
-            for d in st["devices"]:
-                if any(d["id"] == i for i, _ in ids):
-                    label = d["display"] + ("  (pump + fans)" if d.get("is_aio") else f"  ({d.get('fan_count', 0)} fans)")
-                    self.targets.addItem(QListWidgetItem(label))
+            for label in labels:
+                self.targets.addItem(QListWidgetItem(label))
             self.targets.blockSignals(False)
             self.targets.setCurrentRow(max(0, min(cur, len(ids) - 1)) if ids else -1)
             self._load_target(self.targets.currentRow())
@@ -305,14 +314,15 @@ class CoolingPage(Page):
             self.fan_card.setEnabled(False)
             self.pump_card.setVisible(False)
             return
-        dev_id, is_aio = self._ids[row]
+        dev_id, part = self._ids[row]
         self.fan_card.setEnabled(True)
+        self.fan_card.setVisible(part == "fans")
         c = cfgmod.cooling_for(self.app.cfg, dev_id)
         self.fan_mode.setCurrentIndex(self._mode_index(c["mode"]))
         self.fan_curve.setCurrentText(c["curve"])
         self.fan_fixed.setValue(int(c["percent"]))
-        self.pump_card.setVisible(is_aio)
-        if is_aio:
+        self.pump_card.setVisible(part == "pump")
+        if part == "pump":
             p = cfgmod.pump_for(self.app.cfg, dev_id)
             self.pump_mode.setCurrentIndex(self._mode_index(p["mode"]))
             self.pump_curve.setCurrentText(p["curve"])
@@ -322,11 +332,12 @@ class CoolingPage(Page):
         row = self.targets.currentRow()
         if row < 0:
             return
-        dev_id, is_aio = self._ids[row]
+        dev_id, part = self._ids[row]
         modes = ["curve", "fixed", "hardware"]
         entry = self.app.cfg.setdefault("cooling", {}).setdefault(dev_id, {})
-        entry.update(mode=modes[self.fan_mode.currentIndex()], curve=self.fan_curve.currentText(), percent=self.fan_fixed.value())
-        if is_aio:
+        if part == "fans":
+            entry.update(mode=modes[self.fan_mode.currentIndex()], curve=self.fan_curve.currentText(), percent=self.fan_fixed.value())
+        else:
             entry["pump"] = {"mode": modes[self.pump_mode.currentIndex()], "curve": self.pump_curve.currentText(), "percent": self.pump_fixed.value()}
         self.app.push_config()
 
