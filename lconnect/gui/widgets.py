@@ -244,6 +244,33 @@ class ColorButton(QPushButton):
             self.changed.emit(c.name())
 
 
+class SwatchButton(QPushButton):
+    """A round preset-colour button, painted so its ring follows the theme."""
+
+    def __init__(self, color: str, size: int = 24, parent=None) -> None:
+        super().__init__(parent)
+        self.color = color
+        self.setFixedSize(size, size)
+        self.setCursor(Qt.PointingHandCursor)
+
+    def paintEvent(self, _ev) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        ring = theme.color("accent") if self.underMouse() else theme.color("swatch_border")
+        p.setPen(QPen(ring, 1.5))
+        p.setBrush(QColor(self.color))
+        p.drawEllipse(QRectF(self.rect()).adjusted(1, 1, -1, -1))
+        p.end()
+
+    def enterEvent(self, ev) -> None:
+        self.update()
+        super().enterEvent(ev)
+
+    def leaveEvent(self, ev) -> None:
+        self.update()
+        super().leaveEvent(ev)
+
+
 class Card(QFrame):
     def __init__(self, title: str, parent=None) -> None:
         super().__init__(parent)
@@ -324,7 +351,7 @@ class Mc3Preview(QWidget):
         colors = self.frame(time.monotonic() - self._t0)
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        p.fillRect(self.rect(), QColor("#0b0e13"))
+        p.fillRect(self.rect(), theme.color("canvas"))
         scale = min((self.width() - 20) / 300, (self.height() - 20) / 100)
         ox = (self.width() - 300 * scale) / 2
         oy = (self.height() - 100 * scale) / 2

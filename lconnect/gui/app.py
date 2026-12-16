@@ -47,7 +47,7 @@ from ..sensors import METRICS
 from . import theme
 from .layout_editor import LayoutEditor
 from ..devices import thermalright as tr
-from .widgets import Card, ColorButton, CurveEditor, LedPreview, Mc3Preview, StatTile
+from .widgets import Card, ColorButton, CurveEditor, LedPreview, Mc3Preview, StatTile, SwatchButton
 
 
 def slider(lo: int, hi: int, value: int) -> QSlider:
@@ -765,9 +765,7 @@ class MemoryCoolerPage(Page):
         swatches = QHBoxLayout()
         swatches.addWidget(self.color)
         for c in tr.PRESET_COLORS:
-            b = QPushButton()
-            b.setFixedSize(24, 24)
-            b.setStyleSheet(f"background:{c}; border:1px solid #3a4250; border-radius:12px; padding:0;")
+            b = SwatchButton(c)
             b.clicked.connect(lambda _=False, c=c: self._pick(c))
             swatches.addWidget(b)
         swatches.addStretch()
