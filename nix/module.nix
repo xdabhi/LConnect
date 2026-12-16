@@ -88,6 +88,9 @@ in
       wantedBy = [ "multi-user.target" ];
       after = [ "systemd-udev-settle.service" ] ++ lib.optional cfg.openrgb "openrgb.service";
       wants = lib.optional cfg.openrgb "openrgb.service";
+      # GPU temperature on NVIDIA comes from nvidia-smi, which isn't on a
+      # system service's PATH by default.
+      path = lib.optional (lib.elem "nvidia" config.services.xserver.videoDrivers) config.hardware.nvidia.package.bin;
       environment = {
         LCONNECT_SOCKET = "/run/lconnect/lconnect.sock";
       } // lib.optionalAttrs (cfg.openrgbDevices != null) {
