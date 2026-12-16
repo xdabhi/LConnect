@@ -22,6 +22,7 @@ It has three parts: a background daemon that owns the USB devices, a Qt control 
 | LCDs | Sensor dashboard, clock, image, animated GIF, video (ffmpeg) and text. Rotation, brightness and colours are configurable |
 | RGB | Static, breathing, colour cycle, rainbow, rainbow wave, spin, meteor, wave, twinkle and gradient. Effects can be global or per device. Wireless fans play the effect loop on their own once it's uploaded |
 | OpenRGB | The OpenRGB devices you pick (RAM, keyboard, GPU...) appear in the Lighting page and can follow the global effect |
+| RAM cooler | Thermalright MC-3 Digital (USB 0416:8001): TRCC's colour modes, brightness, and the four-digit display showing memory temperature, speed or GB used, or cycling through them |
 
 ## Install
 
@@ -74,6 +75,7 @@ To install manually, run `pip install "lconnect[gui] @ git+https://github.com/xd
 
 - **Wireless fans must be bound to your dongle once in L-Connect 3** (Windows, or a Windows VM with both dongles passed through). LConnect doesn't do pairing yet. Fans bound to a different dongle show up in the Overview page as "bound to another dongle".
 - **HydroShift II LCD-C bound wirelessly:** the daemon drives the pump, fans and ring over RF, and the LCD is still fed over its USB cable. When the AIO isn't bound, everything goes over USB.
+- **Close TRCC or the TRCC Linux port before starting LConnect** if you use the Thermalright MC-3: only one program can drive it.
 - **Close other software that grabs the devices.** A device can only be claimed by one program at a time. OpenRGB's only overlap with LConnect is its "Lian Li Universal Screen" driver for the 8.8" ARGB frame. The NixOS module switches that driver off for you (`openrgbDisabledDetectors`); on other distros untick it in OpenRGB → Settings → Supported devices.
 
 ## Choosing OpenRGB devices
@@ -89,7 +91,7 @@ A list saved from the GUI takes precedence over the NixOS option. Devices you do
 
 ## Using it
 
-The GUI has five pages: **Overview** (sensors and devices), **Cooling** (modes and a drag-and-drop curve editor), **Lighting** (effects with a live preview), **Screens** (LCD content with a preview) and **Settings** (OpenRGB and temperature sources).
+The GUI has six pages: **Overview** (sensors and devices), **Cooling** (modes and a drag-and-drop curve editor), **Lighting** (effects with a live preview), **Screens** (LCD content with a preview), **RAM cooler** (Thermalright MC-3 Digital) and **Settings** (OpenRGB and temperature sources).
 
 The CLI talks to the same daemon:
 
@@ -103,8 +105,18 @@ lconnect light <id> static -c '#00e5ff'
 lconnect screen <lcd-id> gif ~/Pictures/loop.gif
 lconnect screen <lcd-id> sensors
 lconnect screen <lcd-id> sensors --layout ink_panels --background ~/Videos/ink.mp4 --dim 20 --font jetbrains
+lconnect mc3 all --mode rainbow --show temp
+lconnect mc3 all --mode static -c '#00ffff' -b 70 --circulate 3
 lconnect diag --test-pattern             # probe hardware directly (stop the daemon first)
 ```
+
+### Thermalright MC-3 Digital
+
+The RAM cooler's page offers the same choices as Thermalright's TRCC: **Mode** (follow LConnect's lighting, monochrome, monochrome breathe, colour cycle, rainbow, by memory temperature, by memory load, off), a colour with TRCC's eight swatches, brightness, and what the four digits show: **Temp** (°C or °F), **Speed** (MT/s) or **Used** (GB), or all three in turn every few seconds. The CLI equivalent is `lconnect mc3 <id|all> [--mode M] [-c COLOR] [-b 0-100] [--show temp|speed|used] [--circulate SECONDS] [--unit C|F]`. Settings live under `"thermalright"` in the config, per device id or `"*"`.
+
+- **Memory temperature** comes from the DIMMs' SPD hub sensors (`spd5118` on DDR5, `jc42` on DDR4). The NixOS module loads both (`services.lconnect.memorySensors`, on by default). Run `lconnect diag` to see what it reads; if nothing shows up, your board's SMBus driver may not expose the sensors.
+- **Memory speed** comes from the SMBIOS tables, which only root can read. The NixOS service writes it to `/run/lconnect/memory.json` before the daemon starts (`lconnect memory-info --write …`); elsewhere run that once as root.
+- The cooler answers its "which model are you" question only once after power-on, so LConnect remembers the answer in `~/.local/state/lconnect/thermalright.json`. If it never got one, it assumes an MC-3. Set `"model": "mc3"` for the device to force it.
 
 ### LCD layouts
 
@@ -157,5 +169,5 @@ python -m lconnect daemon -v
 
 ## Credits and license
 
-MIT. The protocol knowledge comes from [sgtaziz/lian-li-linux](https://github.com/sgtaziz/lian-li-linux) (MIT). The tinyuz format is by housisong (MIT).
-LConnect isn't affiliated with Lian Li Industrial Co., Ltd.
+MIT. The protocol knowledge comes from [sgtaziz/lian-li-linux](https://github.com/sgtaziz/lian-li-linux) (MIT). The tinyuz format is by housisong (MIT). The Thermalright LED protocol notes come from the [TRCC Linux port](https://github.com/Lexonight1/thermalright-trcc-linux)'s protocol documentation; LConnect's implementation is its own code.
+LConnect isn't affiliated with Lian Li Industrial Co., Ltd. or Thermalright.

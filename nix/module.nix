@@ -56,6 +56,18 @@ in
       '';
     };
 
+    memorySensors = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = ''
+        Read the memory's temperature and speed for the Thermalright MC-3
+        Digital display and the LCD dashboard: loads the spd5118 (DDR5) and
+        jc42 (DDR4) temperature drivers, and has the service read the memory
+        speed from the SMBIOS tables as root before it starts (the daemon
+        itself runs as `user` and can't read them).
+      '';
+    };
+
     openrgbDisabledDetectors = lib.mkOption {
       type = lib.types.listOf lib.types.str;
       default = [ "Lian Li Universal Screen" ];
@@ -72,6 +84,7 @@ in
     environment.systemPackages = [ cfg.package ];
     services.udev.packages = [ cfg.package ];
     users.groups.lconnect = { };
+    boot.kernelModules = lib.mkIf cfg.memorySensors [ "spd5118" "jc42" ];
     users.users.${cfg.user}.extraGroups = [ "lconnect" ];
 
     services.hardware.openrgb.enable = lib.mkIf cfg.openrgb (lib.mkDefault true);
@@ -98,6 +111,10 @@ in
       };
       serviceConfig = {
         ExecStart = "${lib.getExe cfg.package} daemon";
+        # "+": as root, to read the SMBIOS memory tables; "-": not fatal.
+        ExecStartPre = lib.mkIf cfg.memorySensors [
+          "-+${lib.getExe cfg.package} memory-info --write /run/lconnect/memory.json"
+        ];
         User = cfg.user;
         Group = "lconnect";
         SupplementaryGroups = [ "lconnect" ];

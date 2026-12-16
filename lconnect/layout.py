@@ -173,7 +173,7 @@ def metric_text(metric: str, value: float | None) -> tuple[str, str, str]:
     label, unit = METRICS.get(metric, (metric.split("/")[-1], "°C" if metric.startswith("hwmon:") else ""))
     if value is None:
         return label, "--", unit
-    return label, f"{value:.0f}", unit
+    return label, f"{value:.1f}" if unit == "GB" else f"{value:.0f}", unit
 
 
 def gauge_fraction(metric: str, value: float | None) -> float:
@@ -189,6 +189,8 @@ def gauge_fraction(metric: str, value: float | None) -> float:
         return value / 3200
     if unit == "MHz":
         return value / 6000
+    if unit == "MT/s":
+        return value / 8000
     return 0.0
 
 

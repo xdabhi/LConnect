@@ -15,6 +15,7 @@ from . import config as cfgmod
 from . import effects, ids, render
 from .devices.lcd import HydroShift2, LcdPanel
 from .devices.led_ring import LedRing
+from .devices import thermalright as tr
 from .devices.wireless import WirelessController, build_aio_params
 from .ipc import IpcServer
 from .openrgb_bridge import OpenRGBBridge, is_lconnect_owned, is_selected
@@ -43,6 +44,9 @@ class Service:
         self.wireless: WirelessController | None = None
         self.panels: dict[str, LcdPanel] = {}
         self.rings: dict[str, LedRing] = {}
+        self.coolers: dict[str, tr.ThermalrightLed] = {}
+        self._cooler_rejected: set[str] = set()
+        self._cooler_threads: dict[str, threading.Thread] = {}
         self.openrgb = OpenRGBBridge()
         self._configure_openrgb()
         self.values: dict[str, float | None] = {}
@@ -80,7 +84,7 @@ class Service:
         log.info("Shutting down")
         self._stop.set()
         self.ipc.stop()
-        for t in self._screen_threads.values():
+        for t in [*self._screen_threads.values(), *self._cooler_threads.values()]:
             t.join(timeout=2)
         if self.wireless:
             self.wireless.close()
@@ -88,6 +92,8 @@ class Service:
             p.close()
         for r in self.rings.values():
             r.close()
+        for c in self.coolers.values():
+            c.close()
         self.openrgb.disconnect()
 
     def _loop(self, fn, interval: float) -> None:
@@ -116,6 +122,7 @@ class Service:
             self.sensors.overrides = self.cfg.get("sensors", {})
             self.sensors._paths.clear()
             self._configure_openrgb()
+            self._cooler_rejected.clear()  # a forced model may now apply
         if save:
             cfgmod.save(self.cfg, self.config_path)
         self._light_dirty.set()
@@ -159,6 +166,27 @@ class Service:
                 self._light_dirty.set()
             except UsbError as exc:
                 self.errors[key] = str(exc)
+        for dev in find_all([ids.THERMALRIGHT_LED_ID]):
+            key = locate(dev).key
+            if key in self.coolers or key in self._cooler_rejected:
+                continue
+            try:
+                cooler = tr.ThermalrightLed(dev)
+                cooler.identify(tr.spec_for(self.cfg, key).get("model", "auto"))
+            except UsbError as exc:
+                self.errors[key] = f"Thermalright LED: {exc}"
+                continue
+            if cooler.model is None:
+                self.errors[key] = (f"Thermalright LED device (model byte {cooler.pm}) isn't supported yet; "
+                                    "only the MC-3 Digital is. Set thermalright.<id>.model to \"mc3\" to force it.")
+                self._cooler_rejected.add(key)  # don't ask it again on every scan
+                cooler.close()
+                continue
+            self.coolers[key] = cooler
+            self.errors.pop(key, None)
+            t = threading.Thread(target=self._cooler_worker, args=(key,), name=f"cooler-{key}", daemon=True)
+            self._cooler_threads[key] = t
+            t.start()
         for vidpid, name in ids.DESKTOP_MODE_IDS.items():
             if find_all([vidpid]):
                 self.errors[f"desktop:{vidpid}"] = f"{name}: panel is in desktop (virtual monitor) mode; switch it back to L-Connect mode by power-cycling."
@@ -197,6 +225,11 @@ class Service:
                     cooling=self.cooling_state.get(key),
                 )
             out.append(info)
+        for key, c in self.coolers.items():
+            out.append({
+                "id": key, "type": "thermalright", "name": c.name, "display": names.get(key) or c.name,
+                "model": c.model.key if c.model else None, "pm": c.pm, "sub": c.sub, "identified": c.source,
+            })
         for key, r in self.rings.items():
             out.append({"id": key, "type": "ledring", "name": r.name, "display": names.get(key) or r.name, "zones": [r.led_count]})
         if self.cfg.get("openrgb", {}).get("enabled", True):
@@ -263,7 +296,8 @@ class Service:
             self.sensors.extra["coolant_temp"] = coolant
         else:
             self.sensors.extra.pop("coolant_temp", None)
-        snap = self.sensors.snapshot(["cpu_temp", "gpu_temp", "cpu_load", "gpu_load", "ram_used", "cpu_freq", "coolant_temp"])
+        snap = self.sensors.snapshot(["cpu_temp", "gpu_temp", "cpu_load", "gpu_load", "ram_used", "cpu_freq", "coolant_temp",
+                                      "mem_temp", "mem_speed", "mem_used_gb"])
         pump_rpm = None
 
         if self.wireless:
@@ -406,6 +440,45 @@ class Service:
             except (UsbError, KeyError, ValueError) as exc:
                 self.errors[f"light:{dev_id}"] = str(exc)
                 log.warning("Lighting %s failed: %s", dev_id, exc)
+
+    # ------------------------------------------------------------------
+    # Thermalright LED devices (MC-3 Digital RAM cooler)
+    def _cooler_worker(self, key: str) -> None:
+        renderer = tr.ColorRenderer()
+        start = time.monotonic()
+        while not self._stop.is_set():
+            cooler = self.coolers.get(key)
+            if cooler is None:
+                return
+            t0 = time.monotonic()
+            t = t0 - start
+            with self._lock:
+                spec = tr.spec_for(self.cfg, key)
+                light = self.cfg.get("lighting", {})
+                global_spec = copy.deepcopy(light.get(key) or light.get("*"))
+            try:
+                groups = len(tr.MC3_GROUPS)
+                sync = None
+                if spec.get("mode") == "sync":
+                    if global_spec and global_spec.get("effect") not in (None, "none"):
+                        sync = effects.frame(global_spec, t, [groups])
+                    else:
+                        sync = [(255, 255, 255)] * groups
+                mask = tr.display_mask(tr.display_source(spec, t), self.values, spec.get("unit", "C"))
+                colors = renderer.group_colors(spec, t, self.values, groups, sync)
+                cooler.show(tr.compose(mask, colors))
+                self.errors.pop(f"cooler:{key}", None)
+            except UsbError as exc:
+                log.warning("Thermalright %s lost: %s", key, exc)
+                self.errors[key] = f"{cooler.name}: {exc}"
+                self.coolers.pop(key, None)
+                cooler.close()
+                return
+            except Exception as exc:  # noqa: BLE001 - keep the worker alive
+                self.errors[f"cooler:{key}"] = str(exc)
+                log.exception("Thermalright %s", key)
+                self._stop.wait(2)
+            self._stop.wait(max(0.0, 0.05 - (time.monotonic() - t0)))
 
     # ------------------------------------------------------------------
     # screens

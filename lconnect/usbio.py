@@ -2,7 +2,8 @@
 
 All Lian Li devices used here talk over interface 0 with OUT endpoint 0x01
 and IN endpoint 0x81 (bulk on the LCD panels, interrupt on some dongles;
-pyusb picks the right transfer type from the descriptor).
+pyusb picks the right transfer type from the descriptor). Other devices pass
+their own endpoints (the Thermalright LED controllers write to 0x02).
 """
 
 from __future__ import annotations
@@ -76,10 +77,13 @@ def find_all(ids: list[tuple[int, int]]) -> list[usb.core.Device]:
 class UsbBulk:
     """One claimed interface with a lock around every transaction."""
 
-    def __init__(self, dev: usb.core.Device, name: str, interface: int = 0) -> None:
+    def __init__(self, dev: usb.core.Device, name: str, interface: int = 0,
+                 ep_out: int = EP_OUT, ep_in: int = EP_IN) -> None:
         self.dev = dev
         self.name = name
         self.interface = interface
+        self.ep_out = ep_out
+        self.ep_in = ep_in
         self.location = locate(dev)
         self.lock = threading.RLock()
         self._claimed = False
@@ -129,7 +133,7 @@ class UsbBulk:
                 if dev.bus == loc.bus and tuple(dev.port_numbers or ()) == loc.port_path:
                     self.dev = dev
                     self._open()
-                    for ep in (EP_OUT, EP_IN):
+                    for ep in (self.ep_out, self.ep_in):
                         try:
                             self.dev.clear_halt(ep)
                         except usb.core.USBError:
@@ -140,7 +144,7 @@ class UsbBulk:
     # -- transfers -------------------------------------------------------
     def write(self, data: bytes, timeout_ms: int = DEFAULT_TIMEOUT_MS) -> int:
         try:
-            return self.dev.write(EP_OUT, data, timeout=timeout_ms)
+            return self.dev.write(self.ep_out, data, timeout=timeout_ms)
         except usb.core.USBError as exc:
             raise UsbError(f"{self.name}: write failed: {exc}") from exc
 
@@ -155,7 +159,7 @@ class UsbBulk:
 
     def read(self, size: int = 512, timeout_ms: int = DEFAULT_TIMEOUT_MS) -> bytes | None:
         try:
-            return bytes(self.dev.read(EP_IN, size, timeout=timeout_ms))
+            return bytes(self.dev.read(self.ep_in, size, timeout=timeout_ms))
         except usb.core.USBTimeoutError:
             return None
         except usb.core.USBError as exc:

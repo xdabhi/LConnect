@@ -59,7 +59,7 @@ def test_service_only_targets_selected_openrgb_devices(monkeypatch):
     monkeypatch.setattr(service, "IpcServer", lambda *_: None)
     svc = service.Service.__new__(service.Service)
     svc.wireless = None
-    svc.panels, svc.rings = {}, {}
+    svc.panels, svc.rings, svc.coolers = {}, {}, {}
     svc.openrgb = FakeBridge()
     svc.cooling_state = {}
     cfg = cfgmod._merge(cfgmod.DEFAULT_CONFIG, {"openrgb": {"devices": ["type:ram"]}})

@@ -10,3 +10,5 @@ SUBSYSTEM=="usb", ATTRS{idVendor}=="1cbe", ATTRS{idProduct}=="a034", MODE="0660"
 SUBSYSTEM=="usb", ATTRS{idVendor}=="1cbe", ATTRS{idProduct}=="a088", MODE="0660", GROUP="lconnect", TAG+="uaccess"
 # 8.8" Universal Screen ARGB frame
 SUBSYSTEM=="usb", ATTRS{idVendor}=="0416", ATTRS{idProduct}=="8050", MODE="0660", GROUP="lconnect", TAG+="uaccess"
+# Thermalright digital LED controllers (MC-3 Digital RAM cooler)
+SUBSYSTEM=="usb", ATTRS{idVendor}=="0416", ATTRS{idProduct}=="8001", MODE="0660", GROUP="lconnect", TAG+="uaccess"

@@ -76,6 +76,8 @@ def cmd_status(args) -> None:
             extra.append(f"liquid {d['coolant_temp']}°C")
         if d["type"] == "lcd":
             extra.append(f"{d['width']}x{d['height']} {d.get('fps', 0)} fps")
+        if d["type"] == "thermalright":
+            extra.append(f"model byte {d.get('pm')} ({d.get('identified')})")
         if d["type"] == "openrgb":
             extra.append(f"type {d.get('type_name', '?')}")
             extra.append("controlled" if d.get("controlled") else
@@ -116,6 +118,52 @@ def cmd_light(args) -> None:
                           "add it in Settings or the config file")
                 light[dev_id] = spec
     _update_config(mut)
+
+
+def cmd_mc3(args) -> None:
+    from .devices import thermalright as tr
+
+    changes: dict = {}
+    if args.mode:
+        changes["mode"] = args.mode
+    if args.color:
+        tr._hex(args.color)
+        changes["color"] = args.color if args.color.startswith("#") else "#" + args.color
+    if args.brightness is not None:
+        changes["brightness"] = max(0, min(100, args.brightness))
+    if args.show:
+        changes["display"] = args.show
+        changes["circulate"] = False
+    if args.circulate is not None:
+        changes["circulate"] = args.circulate > 0
+        if args.circulate > 0:
+            changes["interval"] = args.circulate
+    if args.unit:
+        changes["unit"] = args.unit.upper()
+    if args.model:
+        changes["model"] = args.model
+
+    def mut(cfg, devices):
+        section = cfg.setdefault("thermalright", {})
+        targets = ["*"] if args.target in ("all", "*") else _resolve_targets(devices, args.target, {"thermalright"})
+        for dev_id in targets:
+            section.setdefault(dev_id, {}).update(changes)
+            print(f"{dev_id}: {json.dumps(tr.spec_for(cfg, dev_id), sort_keys=True)}")
+    _update_config(mut)
+
+
+def cmd_memory_info(args) -> None:
+    """Memory speed from the SMBIOS tables (needs root); --write saves it for the daemon."""
+    from .sensors import dmi_memory_info
+
+    info = dmi_memory_info()
+    if info is None:
+        sys.exit("No memory speed in the SMBIOS tables (this needs root: sudo lconnect memory-info)")
+    text = json.dumps(info)
+    if args.write:
+        Path(args.write).parent.mkdir(parents=True, exist_ok=True)
+        Path(args.write).write_text(text + "\n", encoding="utf-8")
+    print(text)
 
 
 def cmd_screen(args) -> None:
@@ -176,7 +224,8 @@ def cmd_diag(args) -> None:
     from .usbio import find_all, locate
 
     print("Known Lian Li USB devices:")
-    all_ids = ids.TX_IDS + ids.RX_IDS + list(ids.LCD_MODELS) + [ids.US88_LED_ID] + list(ids.DESKTOP_MODE_IDS)
+    all_ids = (ids.TX_IDS + ids.RX_IDS + list(ids.LCD_MODELS) + [ids.US88_LED_ID] + list(ids.DESKTOP_MODE_IDS)
+               + [ids.THERMALRIGHT_LED_ID])
     for dev in find_all(all_ids):
         loc = locate(dev)
         print(f"  {loc.vid:04x}:{loc.pid:04x} bus {loc.bus} port {'.'.join(map(str, loc.port_path))} serial {loc.serial}")
@@ -208,6 +257,32 @@ def cmd_diag(args) -> None:
                 print(f"  {d.info.name:<34} {d.id} rx={d.rx_type} ch={d.channel} fans={d.fan_count}{'' if d.reported_fans == d.fan_count else f' (reports {d.reported_fans})'} rpm={d.fan_rpms} pwm={d.current_pwm} types={d.fan_types.hex()} effect={d.effect_index.hex()} mbsync={int(d.mb_sync)} seq={d.cmd_seq} {bound}")
         finally:
             w.close()
+    from .devices import thermalright as tr
+
+    for dev in find_all([ids.THERMALRIGHT_LED_ID]):
+        cooler = tr.ThermalrightLed(dev)
+        try:
+            got = cooler.handshake()
+            if got:
+                pm, sub = got
+                model = tr.MODELS_BY_PM.get(pm)
+                print(f"Thermalright LED {cooler.id}: model byte {pm}, sub {sub} -> {model.name if model else 'not supported'}")
+            else:
+                cached = tr.load_cached(cooler.id)
+                print(f"Thermalright LED {cooler.id}: no handshake reply (it answers once per power cycle); "
+                      f"cached: {cached or 'none'}")
+            if args.test_pattern:
+                mask = tr.display_mask("speed", {"mem_speed": 8888})
+                mask[:3] = [True] * 3
+                cooler.show(tr.compose(mask, [(255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 255, 255), (255, 0, 255)]))
+                print("  test pattern sent (8888, digits red/green/blue/white)")
+        finally:
+            cooler.close()
+    from .sensors import Sensors
+
+    s = Sensors()
+    print("Memory: " + ", ".join(f"{m}={s.read(m)}" for m in ("mem_temp", "mem_speed", "mem_used_gb", "ram_used")))
+
     from .devices.lcd import HydroShift2, LcdPanel
 
     for vidpid, model in ids.LCD_MODELS.items():
@@ -281,6 +356,23 @@ def main(argv: list[str] | None = None) -> None:
                    help="sensors mode: font for the layout: jetbrains (JetBrains Mono Nerd Font), "
                         "default, or any installed font family")
     p.set_defaults(fn=cmd_screen)
+
+    from .devices.thermalright import DISPLAY_SOURCES, MODES as TR_MODES
+
+    p = sub.add_parser("mc3", aliases=["ram-cooler"], help="Thermalright MC-3 Digital RAM cooler: colours and display")
+    p.add_argument("target", help="device id/name or 'all'")
+    p.add_argument("--mode", choices=list(TR_MODES), help="colour mode (sync = follow the LConnect lighting effect)")
+    p.add_argument("-c", "--color", help="#rrggbb for monochrome / breathe")
+    p.add_argument("-b", "--brightness", type=int)
+    p.add_argument("--show", choices=list(DISPLAY_SOURCES), help="what the digits show")
+    p.add_argument("--circulate", type=int, metavar="SECONDS", help="rotate temp/speed/used every SECONDS (0 = off)")
+    p.add_argument("--unit", choices=["C", "F", "c", "f"])
+    p.add_argument("--model", choices=["auto", "mc3"], help="force the model when the handshake can't tell")
+    p.set_defaults(fn=cmd_mc3)
+
+    p = sub.add_parser("memory-info", help="print the memory speed from the SMBIOS tables (root)")
+    p.add_argument("--write", metavar="FILE", help="also save it where the daemon looks (/run/lconnect/memory.json)")
+    p.set_defaults(fn=cmd_memory_info)
 
     p = sub.add_parser("config", help="print the config file path or contents")
     p.add_argument("action", choices=["path", "show"])

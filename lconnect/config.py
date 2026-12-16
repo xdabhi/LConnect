@@ -34,6 +34,10 @@ DEFAULT_CONFIG: dict = {
     "names": {},
     # wireless device id -> fan count, for devices that report the wrong count
     "wireless_fans": {},
+    # Thermalright digital LED devices (MC-3 Digital RAM cooler): device id
+    # (or "*") -> {"mode", "color", "brightness", "display", "circulate",
+    # "interval", "unit", "model"}; see devices/thermalright.py
+    "thermalright": {},
 }
 
 DEFAULT_COOLING = {"mode": "curve", "curve": "Balanced", "percent": 50}
@@ -73,7 +77,7 @@ def config_path() -> Path:
 def _merge(base: dict, override: dict) -> dict:
     out = copy.deepcopy(base)
     for k, v in override.items():
-        if isinstance(v, dict) and isinstance(out.get(k), dict) and k not in ("cooling", "lighting", "screens", "curves", "names", "wireless_fans"):
+        if isinstance(v, dict) and isinstance(out.get(k), dict) and k not in ("cooling", "lighting", "screens", "curves", "names", "wireless_fans", "thermalright"):
             out[k] = _merge(out[k], v)
         else:
             out[k] = copy.deepcopy(v)

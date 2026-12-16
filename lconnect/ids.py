@@ -42,3 +42,7 @@ DESKTOP_MODE_IDS = {
 # Universal Screen 8.8" ARGB frame (separate USB function on the same cable)
 US88_LED_ID = (0x0416, 0x8050)
 US88_LED_COUNT = 60  # the USB lighting function exposes 60 addressable LEDs
+
+# Thermalright digital LED controllers (MC-3 Digital RAM cooler and the other
+# "Digital" coolers TRCC drives): HID, 64-byte reports, OUT 0x02 / IN 0x81.
+THERMALRIGHT_LED_ID = (0x0416, 0x8001)

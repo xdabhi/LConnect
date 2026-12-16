@@ -256,3 +256,81 @@ class StatTile(QFrame):
 
     def set(self, v: float | None, fmt: str = "{:.0f}") -> None:
         self.value.setText("--" if v is None else fmt.format(v))
+
+
+class Mc3Preview(QWidget):
+    """Live preview of the Thermalright MC-3 Digital's four digits, drawn from
+    the same mask and colours the daemon sends."""
+
+    # segment rectangles of one digit in a 40 x 70 box: a b c d e f g
+    _SEGS = ((6, 0, 28, 6), (34, 5, 6, 28), (34, 37, 6, 28), (6, 64, 28, 6), (0, 37, 6, 28), (0, 5, 6, 28), (6, 32, 28, 6))
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        from ..devices import thermalright as tr
+
+        self._tr = tr
+        self.spec: dict = dict(tr.DEFAULT_SPEC)
+        self.values: dict = {}
+        self.global_spec: dict | None = None
+        self._renderer = tr.ColorRenderer()
+        self.setMinimumHeight(150)
+        self._t0 = time.monotonic()
+        self._timer = QTimer(self)
+        self._timer.timeout.connect(self.update)
+        self._timer.start(50)
+
+    def set(self, spec: dict, values: dict | None = None, global_spec: dict | None = None) -> None:
+        self.spec = spec
+        if values is not None:
+            self.values = values
+        self.global_spec = global_spec
+        self.update()
+
+    def frame(self, t: float) -> list[tuple[int, int, int]]:
+        tr = self._tr
+        groups = len(tr.MC3_GROUPS)
+        sync = None
+        if self.spec.get("mode") == "sync":
+            g = self.global_spec
+            sync = effects.frame(g, t, [groups]) if g and g.get("effect") not in (None, "none") else [(255, 255, 255)] * groups
+        mask = tr.display_mask(tr.display_source(self.spec, t), self.values, self.spec.get("unit", "C"))
+        return tr.compose(mask, self._renderer.group_colors(self.spec, t, self.values, groups, sync))
+
+    def paintEvent(self, _ev) -> None:
+        tr = self._tr
+        colors = self.frame(time.monotonic() - self._t0)
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.fillRect(self.rect(), QColor("#0b0e13"))
+        scale = min((self.width() - 20) / 300, (self.height() - 20) / 100)
+        ox = (self.width() - 300 * scale) / 2
+        oy = (self.height() - 100 * scale) / 2
+        body = QRectF(ox, oy, 300 * scale, 100 * scale)
+        p.setBrush(QColor("#000000"))
+        p.setPen(QPen(QColor("#222a35"), 2))
+        p.drawRoundedRect(body, 14 * scale, 14 * scale)
+        dark = QColor("#1a1d22")
+
+        def lit(i):
+            c = colors[i]
+            return QColor(*c) if any(c) else dark
+
+        p.setPen(Qt.NoPen)
+        for d, leds in enumerate(tr.MC3_DIGITS):
+            dx = ox + (24 + d * 56) * scale
+            dy = oy + 15 * scale
+            for (x, y, w, h), led in zip(self._SEGS, leds):
+                p.setBrush(lit(led))
+                p.drawRoundedRect(QRectF(dx + x * scale, dy + y * scale, w * scale, h * scale), 2 * scale, 2 * scale)
+        # degree dot above the gap before the last digit, then MT and G
+        p.setBrush(lit(tr.IND_DEGREE))
+        p.drawEllipse(QPointF(ox + 186 * scale, oy + 10 * scale), 4 * scale, 4 * scale)
+        f = QFont()
+        f.setPixelSize(max(8, int(18 * scale)))
+        f.setBold(True)
+        p.setFont(f)
+        for idx, label, y in ((tr.IND_MT, "MT", 38), (tr.IND_G, "G", 74)):
+            p.setPen(lit(idx))
+            p.drawText(QPointF(ox + 250 * scale, oy + y * scale), label)
+        p.end()

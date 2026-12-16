@@ -45,7 +45,8 @@ from ..ipc import DaemonNotRunning, IpcClient
 from ..openrgb_bridge import selector_matches
 from ..sensors import METRICS
 from .layout_editor import LayoutEditor
-from .widgets import Card, ColorButton, CurveEditor, LedPreview, StatTile
+from ..devices import thermalright as tr
+from .widgets import Card, ColorButton, CurveEditor, LedPreview, Mc3Preview, StatTile
 
 STYLE = """
 * { font-size: 13px; color: #e6e9ef; }
@@ -167,7 +168,10 @@ class OverviewPage(Page):
                 bits.append(f"{d['leds']} LEDs via OpenRGB")
                 if not d.get("controlled"):
                     bits.append("not controlled (pick it in Settings)")
-            kind = {"wireless": "Wireless", "lcd": "LCD", "ledring": "ARGB", "openrgb": "OpenRGB"}[d["type"]]
+            if d["type"] == "thermalright":
+                bits.append(f"RAM cooler · model byte {d.get('pm')} ({d.get('identified')})")
+            kind = {"wireless": "Wireless", "lcd": "LCD", "ledring": "ARGB", "openrgb": "OpenRGB",
+                    "thermalright": "Thermalright"}.get(d["type"], d["type"])
             rows.append(f"<p><b>{d['display']}</b> <span style='color:#8892a0'>· {kind} · {' · '.join(bits)}</span></p>")
         if w.get("present"):
             rows.insert(0, f"<p style='color:#8892a0'>Wireless dongle: master {w['master']}, channel {w['channel']}</p>")
@@ -451,7 +455,7 @@ class LightingPage(Page):
             if not zones or (d["type"] == "openrgb" and not d.get("controlled")):
                 continue
             targets.append((d["id"], zones))
-            kind = {"wireless": "wireless", "lcd": "AIO ring", "ledring": "ARGB", "openrgb": "OpenRGB"}[d["type"]]
+            kind = {"wireless": "wireless", "lcd": "AIO ring", "ledring": "ARGB", "openrgb": "OpenRGB"}.get(d["type"], d["type"])
             labels.append(f"{d['display']}  ·  {kind}")
         if targets != self._targets:
             cur = max(0, self.targets.currentRow())
@@ -757,6 +761,193 @@ class ScreensPage(Page):
 
 
 # ---------------------------------------------------------------------------
+class MemoryCoolerPage(Page):
+    """Thermalright MC-3 Digital: TRCC's colour modes and display selection."""
+
+    title = "RAM cooler"
+
+    def __init__(self, app) -> None:
+        super().__init__(app)
+        row = QHBoxLayout()
+        self.targets = QListWidget()
+        self.targets.setFixedWidth(280)
+        self.targets.currentRowChanged.connect(self._load)
+        row.addWidget(self.targets)
+        right = QVBoxLayout()
+
+        self.preview = Mc3Preview()
+        right.addWidget(self.preview)
+        self.readings = QLabel()
+        self.readings.setObjectName("muted")
+        self.readings.setWordWrap(True)
+        right.addWidget(self.readings)
+
+        card = Card("Color setting")
+        f = QFormLayout()
+        self.mode = QComboBox()
+        for key, label in tr.MODES.items():
+            self.mode.addItem(label, key)
+        self.color = ColorButton("#ffffff")
+        swatches = QHBoxLayout()
+        swatches.addWidget(self.color)
+        for c in tr.PRESET_COLORS:
+            b = QPushButton()
+            b.setFixedSize(24, 24)
+            b.setStyleSheet(f"background:{c}; border:1px solid #3a4250; border-radius:12px; padding:0;")
+            b.clicked.connect(lambda _=False, c=c: self._pick(c))
+            swatches.addWidget(b)
+        swatches.addStretch()
+        bw, self.brightness = labeled_slider(0, 100, 100)
+        f.addRow("Mode", self.mode)
+        f.addRow("Colour", swatches)
+        f.addRow("Brightness", bw)
+        self.mode_hint = QLabel()
+        self.mode_hint.setObjectName("muted")
+        self.mode_hint.setWordWrap(True)
+        f.addRow("", self.mode_hint)
+        card.body.addLayout(f)
+        right.addWidget(card)
+
+        card = Card("Display selection")
+        f = QFormLayout()
+        self.display = QComboBox()
+        self.display.addItem("Temp (°C/°F)", "temp")
+        self.display.addItem("Speed (MT/s)", "speed")
+        self.display.addItem("Used (GB)", "used")
+        circ = QHBoxLayout()
+        self.circulate = QCheckBox("Circulate every")
+        self.interval = QSpinBox()
+        self.interval.setRange(1, 60)
+        self.interval.setSuffix(" s")
+        circ.addWidget(self.circulate)
+        circ.addWidget(self.interval)
+        circ.addStretch()
+        self.unit = QComboBox()
+        self.unit.addItem("°C", "C")
+        self.unit.addItem("°F", "F")
+        f.addRow("Show", self.display)
+        f.addRow("", circ)
+        f.addRow("Temperature unit", self.unit)
+        card.body.addLayout(f)
+        right.addWidget(card)
+
+        btns = QHBoxLayout()
+        btns.addStretch()
+        self.apply_all = QPushButton("Apply to all")
+        self.apply_all.clicked.connect(lambda: self._apply(everything=True))
+        apply = QPushButton("Apply")
+        apply.setObjectName("primary")
+        apply.clicked.connect(lambda: self._apply(everything=False))
+        btns.addWidget(self.apply_all)
+        btns.addWidget(apply)
+        right.addLayout(btns)
+        right.addStretch()
+        row.addLayout(right, 1)
+        self.body.addLayout(row, 1)
+
+        for w in (self.mode, self.display, self.unit):
+            w.currentIndexChanged.connect(self._update_preview)
+        self.circulate.toggled.connect(self._update_preview)
+        self.interval.valueChanged.connect(self._update_preview)
+        self.brightness.valueChanged.connect(self._update_preview)
+        self.color.changed.connect(self._update_preview)
+        self._targets: list[str] = []
+        self._values: dict = {}
+
+    def on_status(self, st: dict) -> None:
+        self._values = st.get("values", {})
+        coolers = [d for d in st.get("devices", []) if d["type"] == "thermalright"]
+        targets = [d["id"] for d in coolers] or ["*"]
+        labels = [f"{d['display']}" for d in coolers] or ["No Thermalright device found (settings apply when one appears)"]
+        if targets != self._targets:
+            cur = max(0, self.targets.currentRow())
+            self._targets = targets
+            self.targets.blockSignals(True)
+            self.targets.clear()
+            self.targets.addItems(labels)
+            self.targets.blockSignals(False)
+            self.targets.setCurrentRow(min(cur, len(targets) - 1))
+            self._load(self.targets.currentRow())
+        v = self._values
+
+        def fmt(k, f, unit):
+            return "--" if v.get(k) is None else f.format(v[k]) + unit
+
+        self.readings.setText(
+            f"Memory: {fmt('mem_temp', '{:.0f}', ' °C')} · {fmt('mem_speed', '{:.0f}', ' MT/s')} · "
+            f"{fmt('mem_used_gb', '{:.1f}', ' GB used')} · load {fmt('ram_used', '{:.0f}', '%')}"
+            + ("" if v.get("mem_temp") is not None else "<br>No memory temperature sensor found (spd5118 / jc42).")
+        )
+        self.readings.setTextFormat(Qt.RichText)
+        self._update_preview()
+
+    def on_config(self) -> None:
+        self._load(self.targets.currentRow())
+
+    def _pick(self, c: str) -> None:
+        self.color.set_color(c)
+        if self.mode.currentData() in ("sync", "off", "color_cycle", "rainbow", "temperature", "load"):
+            self.mode.setCurrentIndex(self.mode.findData("static"))
+        self._update_preview()
+
+    def _load(self, row: int) -> None:
+        if row < 0 or row >= len(self._targets):
+            return
+        spec = tr.spec_for(self.app.cfg, self._targets[row])
+        for w in (self.mode, self.display, self.unit, self.circulate, self.interval, self.brightness):
+            w.blockSignals(True)
+        self.mode.setCurrentIndex(max(0, self.mode.findData(spec.get("mode"))))
+        self.color.set_color(spec.get("color", "#ffffff"))
+        self.brightness.setValue(int(spec.get("brightness", 100)))
+        self.display.setCurrentIndex(max(0, self.display.findData(spec.get("display"))))
+        self.circulate.setChecked(bool(spec.get("circulate")))
+        self.interval.setValue(int(spec.get("interval") or 2))
+        self.unit.setCurrentIndex(max(0, self.unit.findData(spec.get("unit", "C"))))
+        for w in (self.mode, self.display, self.unit, self.circulate, self.interval, self.brightness):
+            w.blockSignals(False)
+        self._update_preview()
+
+    def spec(self) -> dict:
+        return {
+            "mode": self.mode.currentData(),
+            "color": self.color.color,
+            "brightness": self.brightness.value(),
+            "display": self.display.currentData(),
+            "circulate": self.circulate.isChecked(),
+            "interval": self.interval.value(),
+            "unit": self.unit.currentData(),
+        }
+
+    def _update_preview(self, *_):
+        mode = self.mode.currentData()
+        hints = {
+            "sync": "Uses the effect from the Lighting page, so the RAM cooler matches your fans.",
+            "temperature": "Colour by memory temperature: below 30 cyan, 50 green, 70 yellow, 90 orange, above red.",
+            "load": "Colour by memory use (%): below 30 cyan, 50 green, 70 yellow, 90 orange, above red.",
+        }
+        self.mode_hint.setText(hints.get(mode, ""))
+        self.mode_hint.setVisible(mode in hints)
+        self.interval.setEnabled(self.circulate.isChecked())
+        self.display.setEnabled(not self.circulate.isChecked())
+        row = self.targets.currentRow()
+        dev = self._targets[row] if 0 <= row < len(self._targets) else "*"
+        light = self.app.cfg.get("lighting", {})
+        self.preview.set(self.spec(), self._values, light.get(dev) or light.get("*"))
+
+    def _apply(self, everything: bool) -> None:
+        section = self.app.cfg.setdefault("thermalright", {})
+        row = self.targets.currentRow()
+        dev = self._targets[row] if 0 <= row < len(self._targets) else "*"
+        spec = self.spec()
+        if everything or dev == "*":
+            section.clear()
+            section["*"] = spec
+        else:
+            section[dev] = {**section.get(dev, {}), **spec}
+        self.app.push_config()
+
+
+# ---------------------------------------------------------------------------
 class SettingsPage(Page):
     title = "Settings"
 
@@ -907,7 +1098,8 @@ class MainWindow(QMainWindow):
         self.nav.setObjectName("nav")
         self.nav.setFixedWidth(190)
         self.stack = QStackedWidget()
-        self.pages = [OverviewPage(self), CoolingPage(self), LightingPage(self), ScreensPage(self), SettingsPage(self)]
+        self.pages = [OverviewPage(self), CoolingPage(self), LightingPage(self), ScreensPage(self),
+                      MemoryCoolerPage(self), SettingsPage(self)]
         for p in self.pages:
             self.nav.addItem(p.title)
             scroll = QScrollArea()
