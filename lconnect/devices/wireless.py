@@ -399,6 +399,7 @@ class WirelessController:
         self.others: dict[str, WirelessDevice] = {}  # bound to another dongle / unbound
         self._lock = threading.RLock()
         self._pages = 1
+        self.last_raw: list[bytes] = []  # raw GetDev records from the last poll, for diag
         self._order: list[str] = []  # our devices in the order the RX reports them
         self._last_frame: tuple[bytes, int, float] | None = None
         self._seq: dict[str, int] = {}
@@ -470,6 +471,7 @@ class WirelessController:
             raise UsbError("invalid GetDev reply")
         count = min(resp[1], pages * 10)
         self._pages = max(1, -(-resp[1] // 10))
+        self.last_raw = [bytes(resp[4 + i * RECORD_SIZE : 4 + (i + 1) * RECORD_SIZE]) for i in range(count)]
         now = time.monotonic()
         order: list[str] = []
         seen_ours: dict[str, WirelessDevice] = {}

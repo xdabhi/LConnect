@@ -6,6 +6,7 @@ import argparse
 import json
 import logging
 import sys
+import time
 from pathlib import Path
 
 from . import __version__
@@ -154,7 +155,24 @@ def cmd_diag(args) -> None:
         try:
             w.open()
             print(f"Wireless master {mac_str(w.master_mac)} channel {w.channel}")
-            w.poll()
+            raw: dict[bytes, bytes] = {}
+            for _ in range(args.polls):
+                w.poll()
+                for rec in w.last_raw:
+                    raw[bytes(rec[:6])] = rec
+                time.sleep(1.0)
+            print(f"Records the receiver reported over {args.polls} polls: {len(raw)}")
+            for rec in raw.values():
+                why = ""
+                if len(rec) < 42:
+                    why = "short"
+                elif rec[41] != 0x1C:
+                    why = f"bad marker {rec[41]:02x}"
+                elif rec[18] == 0xFF:
+                    why = "own dongle" if bytes(rec[:6]) == w.master_mac else f"another master dongle on ch {rec[12]}"
+                elif rec[:6] == b"\x00" * 6:
+                    why = "empty mac"
+                print(f"  raw {mac_str(rec[:6])} type={rec[18] if len(rec) > 18 else '?'} {why or 'device'}: {rec.hex()}")
             for d in list(w.devices.values()) + list(w.others.values()):
                 bound = "bound" if d.master_mac == w.master_mac else f"master {mac_str(d.master_mac)}"
                 print(f"  {d.info.name:<34} {d.id} rx={d.rx_type} ch={d.channel} fans={d.fan_count} rpm={d.fan_rpms} pwm={d.current_pwm} types={d.fan_types.hex()} effect={d.effect_index.hex()} mbsync={int(d.mb_sync)} seq={d.cmd_seq} {bound}")
@@ -231,6 +249,7 @@ def main(argv: list[str] | None = None) -> None:
 
     p = sub.add_parser("diag", help="probe hardware directly (stop the daemon first)")
     p.add_argument("--test-pattern", action="store_true", help="draw a test pattern on each LCD")
+    p.add_argument("--polls", type=int, default=5, help="how many times to ask the wireless receiver for its device list")
     p.set_defaults(fn=cmd_diag)
 
     args = ap.parse_args(argv)
