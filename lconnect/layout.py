@@ -97,8 +97,8 @@ VIDEO_EXTS = (".mp4", ".mkv", ".webm", ".mov", ".avi", ".m4v", ".mpg", ".mpeg", 
 # Gauge geometry, as fractions of the ring diameter.  "hero" matches the
 # classic single big gauge, "tile" the gauges of the wide 8.8" dashboard.
 _GAUGE = {
-    "hero": {"ring": 0.07, "value": (-0.0348, 115 / 414), "label": (-0.2319, 28 / 414), "unit": (0.1391, 28 / 414)},
-    "tile": {"ring": 0.105, "value": (-0.02, 0.30), "unit": (0.20, 0.09), "label": (0.43, 0.08)},
+    "hero": {"ring": 0.07, "value": (-0.0348, 115 / 414), "label": (-0.2319, 28 / 414), "unit": (0.1450, 0.085)},
+    "tile": {"ring": 0.105, "value": (-0.02, 0.30), "unit": (0.205, 0.11), "label": (0.43, 0.08)},
 }
 
 
