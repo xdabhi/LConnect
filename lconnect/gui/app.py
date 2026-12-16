@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QSlider,
     QSpinBox,
     QStackedWidget,
@@ -38,11 +39,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .. import __version__, effects, render
+from .. import __version__, effects, layout, render
 from .. import config as cfgmod
 from ..ipc import DaemonNotRunning, IpcClient
 from ..openrgb_bridge import selector_matches
 from ..sensors import METRICS
+from .layout_editor import LayoutEditor
 from .widgets import Card, ColorButton, CurveEditor, LedPreview, StatTile
 
 STYLE = """
@@ -578,21 +580,29 @@ class ScreensPage(Page):
         self.fps = QSpinBox()
         self.fps.setRange(1, 60)
         self.fps.setValue(24)
+        self.content_form = f
+        self.path_row = prow
+        self.text_row = self.text
         f.addRow("Show", self.mode)
         f.addRow("File", prow)
         f.addRow("Text", self.text)
-        f.addRow("Sensors (first = big gauge)", self.metrics)
+        f.addRow("Sensors (classic layout,\nfirst = big gauge)", self.metrics)
         f.addRow("Colours", crow)
         f.addRow("Brightness", bw)
         f.addRow("Rotation", self.rotation)
         f.addRow("Video FPS", self.fps)
         card.body.addLayout(f)
+        card.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
         right.addWidget(card)
-        prev = Card("Preview")
+        self.prev_card = prev = Card("Preview")
         self.preview = QLabel()
         self.preview.setAlignment(Qt.AlignCenter)
         self.preview.setMinimumHeight(220)
-        prev.body.addWidget(self.preview)
+        self.layout_editor = LayoutEditor(self.spec)
+        self.prev_stack = QStackedWidget()
+        self.prev_stack.addWidget(self.preview)
+        self.prev_stack.addWidget(self.layout_editor)
+        prev.body.addWidget(self.prev_stack)
         right.addWidget(prev, 1)
         btns = QHBoxLayout()
         btns.addStretch()
@@ -606,6 +616,7 @@ class ScreensPage(Page):
         self._targets: list[dict] = []
         self._values: dict = {}
         self.mode.currentIndexChanged.connect(self._mode_changed)
+        self.layout_editor.changed.connect(self._mode_changed)
         for sig in (self.mode.currentIndexChanged, self.rotation.currentIndexChanged, self.path.editingFinished,
                     self.text.editingFinished, self.accent.changed, self.background.changed, self.metrics.itemChanged):
             sig.connect(self._render_preview)
@@ -622,7 +633,9 @@ class ScreensPage(Page):
             if targets:
                 self.targets.setCurrentRow(0)
                 self._load(0)
-        if self.mode.currentData() in ("sensors", "clock"):
+        if self.mode.currentData() == "sensors":
+            self.layout_editor.set_values(self._values)
+        elif self.mode.currentData() == "clock":
             self._render_preview()
 
     def _current(self) -> dict | None:
@@ -649,14 +662,25 @@ class ScreensPage(Page):
         rot = s.get("rotation")
         self.rotation.setCurrentIndex(self.rotation.findData(d.get("rotation", 0) if rot is None else rot))
         self.fps.setValue(int(s.get("fps", 24)))
+        rot = self.rotation.currentData()
+        self.layout_editor.values = self._values
+        self.layout_editor.load(s, render.logical_size((d["width"], d["height"]), rot))
         self._mode_changed()
 
     def _mode_changed(self, *_):
         m = self.mode.currentData()
         self.path.setEnabled(m in ("image", "gif", "video"))
         self.text.setEnabled(m == "text")
-        self.metrics.setEnabled(m == "sensors")
-        self.fps.setEnabled(m == "video")
+        bg_video = layout.background_kind(self.layout_editor.background()[0]) == "video"
+        self.metrics.setEnabled(m == "sensors" and self.layout_editor.mods is None)
+        self.fps.setEnabled(m == "video" or (m == "sensors" and bg_video))
+        self.prev_stack.setCurrentIndex(1 if m == "sensors" else 0)
+        form = self.content_form
+        form.setRowVisible(self.path_row, m in ("image", "gif", "video"))
+        form.setRowVisible(self.text_row, m == "text")
+        form.setRowVisible(self.metrics, m == "sensors" and self.layout_editor.mods is None)
+        form.setRowVisible(self.fps, m == "video" or (m == "sensors" and bg_video))
+        self.prev_card.title.setText("Layout" if m == "sensors" else "Preview")
 
     def _browse(self) -> None:
         filters = {"image": "Images (*.png *.jpg *.jpeg *.webp *.bmp)", "gif": "GIF (*.gif)", "video": "Video (*.mp4 *.mkv *.webm *.mov *.avi)"}
@@ -681,7 +705,15 @@ class ScreensPage(Page):
             "brightness": self.bright.value(),
             "rotation": self.rotation.currentData(),
             "fps": self.fps.value(),
+            **self._layout_fields(),
         }
+
+    def _layout_fields(self) -> dict:
+        ed = getattr(self, "layout_editor", None)
+        if ed is None:  # still being built
+            return {"modules": None, "bg_path": "", "bg_dim": 0}
+        path, dim = ed.background()
+        return {"modules": ed.modules(), "bg_path": path, "bg_dim": dim}
 
     def _render_preview(self, *_):
         d = self._current()
@@ -690,6 +722,11 @@ class ScreensPage(Page):
             return
         spec = self.spec()
         size = render.logical_size((d["width"], d["height"]), spec["rotation"])
+        if spec["mode"] == "sensors":
+            self.layout_editor.set_lcd(size)
+            self.layout_editor.refresh()
+            self._mode_changed()
+            return
         try:
             if spec["mode"] == "video":
                 self.preview.setText("Video plays on the device")

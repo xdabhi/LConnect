@@ -17,8 +17,8 @@ from functools import lru_cache
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps, ImageSequence
 
+from . import layout
 from .effects import parse_color
-from .sensors import METRICS
 
 log = logging.getLogger(__name__)
 
@@ -91,88 +91,20 @@ def fit(img: Image.Image, size: tuple[int, int], bg=(0, 0, 0)) -> Image.Image:
     return canvas
 
 
-def _fmt(metric: str, value: float | None) -> tuple[str, str, str]:
-    label, unit = METRICS.get(metric, (metric.split("/")[-1], "°C" if metric.startswith("hwmon:") else ""))
-    if value is None:
-        return label, "--", unit
-    if unit in ("RPM", "MHz"):
-        return label, f"{value:.0f}", unit
-    return label, f"{value:.0f}", unit
+def render_dashboard(size: tuple[int, int], spec: dict, values: dict[str, float | None],
+                     now: _dt.datetime | None = None, background: Image.Image | None = None) -> Image.Image:
+    """Sensor dashboard: the spec's modules (see layout.py) over ``background``
+    or, without one, the spec's solid background colour.
 
-
-def _gauge_fraction(metric: str, value: float | None) -> float:
-    if value is None:
-        return 0.0
-    _, unit = METRICS.get(metric, ("", "°C"))
-    if unit == "%":
-        return value / 100
-    if unit == "°C":
-        lo, hi = (20, 50) if metric == "coolant_temp" else (20, 100)
-        return (value - lo) / (hi - lo)
-    if unit == "RPM":
-        return value / 3200
-    if unit == "MHz":
-        return value / 6000
-    return 0.0
-
-
-def _arc(draw: ImageDraw.ImageDraw, box, frac: float, width: int, accent, track) -> None:
-    start, sweep = 135, 270
-    draw.arc(box, start, start + sweep, fill=track, width=width)
-    frac = max(0.0, min(1.0, frac))
-    if frac > 0:
-        draw.arc(box, start, start + sweep * frac, fill=accent, width=width)
-
-
-def _text_center(draw, xy, text, fnt, fill) -> None:
-    draw.text(xy, text, font=fnt, fill=fill, anchor="mm")
-
-
-def render_dashboard(size: tuple[int, int], spec: dict, values: dict[str, float | None]) -> Image.Image:
-    w, h = size
-    bg = parse_color(spec.get("background") or "#05070c")
-    accent = parse_color(spec.get("accent") or "#00d1ff")
-    track = tuple(int(c * 0.25 + b * 0.75) for c, b in zip(accent, (40, 44, 52)))
-    metrics = [m for m in spec.get("metrics") or ["cpu_temp"]][:6]
-    img = Image.new("RGB", size, bg)
-    d = ImageDraw.Draw(img)
-    if w <= h * 1.4:  # round / square panel: one hero gauge + small readouts
-        m0 = metrics[0]
-        pad = int(w * 0.07)
-        _arc(d, (pad, pad, w - pad, h - pad), _gauge_fraction(m0, values.get(m0)), int(w * 0.045), accent, track)
-        label, val, unit = _fmt(m0, values.get(m0))
-        _text_center(d, (w / 2, h * 0.30), label.upper(), font(int(h * 0.06), True), (170, 180, 195))
-        _text_center(d, (w / 2, h * 0.47), val, font(int(h * 0.24), True), (255, 255, 255))
-        _text_center(d, (w / 2, h * 0.62), unit, font(int(h * 0.06)), accent)
-        rest = metrics[1:4]
-        if rest:
-            slot = (w * 0.56) / len(rest)
-            x0 = w * 0.22
-            for i, m in enumerate(rest):
-                label, val, unit = _fmt(m, values.get(m))
-                cx = x0 + slot * (i + 0.5)
-                _text_center(d, (cx, h * 0.72), f"{val}{'' if unit in ('RPM', 'MHz') else unit}", font(int(h * 0.055), True), (235, 238, 245))
-                _text_center(d, (cx, h * 0.78), label, font(int(h * 0.035)), (140, 150, 165))
-    else:  # wide panel: a row of gauge tiles plus a clock
-        n = max(1, min(5, len(metrics)))
-        clock_w = int(w * 0.18)
-        tile_w = (w - clock_w) / n
-        gsize = min(int(tile_w * 0.8), int(h * 0.78))
-        for i, m in enumerate(metrics[:n]):
-            cx = tile_w * (i + 0.5)
-            cy = h / 2
-            box = (cx - gsize / 2, cy - gsize / 2, cx + gsize / 2, cy + gsize / 2)
-            _arc(d, box, _gauge_fraction(m, values.get(m)), max(8, gsize // 14), accent, track)
-            label, val, unit = _fmt(m, values.get(m))
-            _text_center(d, (cx, cy - gsize * 0.02), val, font(int(gsize * 0.30), True), (255, 255, 255))
-            _text_center(d, (cx, cy + gsize * 0.20), unit, font(int(gsize * 0.09)), accent)
-            _text_center(d, (cx, cy + gsize * 0.43), label.upper(), font(int(gsize * 0.08), True), (170, 180, 195))
-        now = _dt.datetime.now()
-        cx = w - clock_w / 2
-        d.line([(w - clock_w, h * 0.2), (w - clock_w, h * 0.8)], fill=track, width=3)
-        _text_center(d, (cx, h * 0.45), now.strftime("%H:%M"), font(int(h * 0.20), True), (255, 255, 255))
-        _text_center(d, (cx, h * 0.62), now.strftime("%a %d %b"), font(int(h * 0.07)), (170, 180, 195))
-    return img
+    A spec without ``modules`` gets the classic layout built from ``metrics``.
+    """
+    dim = 0.0
+    if background is None:
+        background = Image.new("RGB", size, parse_color(spec.get("background") or "#05070c"))
+    else:
+        dim = float(spec.get("bg_dim") or 0)
+    overlay, _ = layout.render_overlay(size, spec, values, now)
+    return layout.compose(background, overlay, dim)
 
 
 def render_clock(size: tuple[int, int], spec: dict) -> Image.Image:
@@ -202,6 +134,10 @@ def render_clock(size: tuple[int, int], spec: dict) -> Image.Image:
         _text_center(d, (w / 2, h * 0.45), now.strftime("%H:%M:%S"), font(int(h * 0.42), True), (255, 255, 255))
         _text_center(d, (w / 2, h * 0.82), now.strftime("%A, %d %B %Y"), font(int(h * 0.10)), accent)
     return img
+
+
+def _text_center(draw, xy, text, fnt, fill) -> None:
+    draw.text(xy, text, font=fnt, fill=fill, anchor="mm")
 
 
 def render_text(size: tuple[int, int], spec: dict) -> Image.Image:
@@ -235,11 +171,51 @@ class StaticSource(Source):
 
 
 class DashboardSource(Source):
+    """Screen mode "sensors": modules over a solid colour, an image, a GIF or a video.
+
+    The module layer is redrawn only when a value or the clock text changes,
+    then laid over every background frame.
+    """
+
     def __init__(self, size, spec) -> None:
         self.size, self.spec = size, spec
+        self.bg_color = parse_color(spec.get("background") or "#05070c")
+        path = os.path.expanduser(spec.get("bg_path") or "")
+        self.kind = layout.background_kind(path)
+        self.dim = float(spec.get("bg_dim") or 0) if self.kind else 0.0
+        self.bg: Source | None = None
+        if self.kind == "image":
+            self.bg = StaticSource(fit(Image.open(path), size, self.bg_color))
+        elif self.kind == "gif":
+            self.bg = GifSource(path, size)
+        elif self.kind == "video":
+            self.bg = VideoSource(path, size, int(spec.get("fps", 24)))
+        self.plain = Image.new("RGB", size, self.bg_color)
+        self.clock = layout.has_clock(spec, size)
+        self._key = None
+        self._overlay: Image.Image | None = None
+
+    def overlay(self, values, now=None) -> Image.Image:
+        now = now or _dt.datetime.now()
+        key = layout.overlay_key(self.spec, self.size, values, now)
+        if key != self._key or self._overlay is None:
+            self._overlay, _ = layout.render_overlay(self.size, self.spec, values, now)
+            self._key = key
+        return self._overlay
 
     def next(self, values):
-        return render_dashboard(self.size, self.spec, values), 1.0
+        idle = layout.seconds_to_next_tick() if self.clock else 1.0
+        if self.bg is None:
+            bg, delay = self.plain, idle
+        else:
+            bg, delay = self.bg.next(values)
+            if self.kind == "image":
+                delay = idle
+        return layout.compose(bg, self.overlay(values), self.dim), min(delay, 1.0)
+
+    def close(self) -> None:
+        if self.bg:
+            self.bg.close()
 
 
 class ClockSource(Source):

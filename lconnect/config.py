@@ -46,6 +46,12 @@ DEFAULT_SCREEN = {
     "accent": "#00d1ff",
     "background": "#05070c",
     "text": "",
+    # Sensor dashboard layout (see layout.py): None = classic layout from
+    # "metrics", else a list of modules with their own positions.
+    "modules": None,
+    # Optional image/GIF/video behind the modules, and how much to darken it (%)
+    "bg_path": "",
+    "bg_dim": 0,
 }
 
 

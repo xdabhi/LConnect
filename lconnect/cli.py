@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import sys
 import time
 from pathlib import Path
@@ -129,7 +130,34 @@ def cmd_screen(args) -> None:
             for k in ("brightness", "rotation", "fps"):
                 if getattr(args, k) is not None:
                     s[k] = getattr(args, k)
+            if args.background is not None:
+                s["bg_path"] = os.path.abspath(os.path.expanduser(args.background)) if args.background else ""
+            if args.dim is not None:
+                s["bg_dim"] = max(0, min(80, args.dim))
+            if args.layout is not None:
+                s["modules"] = _read_layout(args.layout)
     _update_config(mut)
+
+
+def _read_layout(arg: str) -> list | None:
+    """--layout: 'classic', a preset name, or a JSON file holding a module list
+    (or a screen spec with a "modules" key)."""
+    from .layout import PRESETS, preset_modules
+
+    if arg in PRESETS:
+        return preset_modules(arg)
+    try:
+        with open(os.path.expanduser(arg), encoding="utf-8") as fh:
+            data = json.load(fh)
+    except FileNotFoundError:
+        raise SystemExit(f"{arg}: not a preset ({', '.join(PRESETS)}) or a file") from None
+    except (OSError, ValueError) as exc:
+        raise SystemExit(f"{arg}: {exc}") from None
+    if isinstance(data, dict):
+        data = data.get("modules")
+    if data is not None and not (isinstance(data, list) and all(isinstance(m, dict) for m in data)):
+        raise SystemExit(f"{arg}: expected a list of modules")
+    return data
 
 
 def cmd_config(args) -> None:
@@ -241,6 +269,12 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--brightness", type=int)
     p.add_argument("--rotation", type=int, choices=[0, 90, 180, 270])
     p.add_argument("--fps", type=int)
+    p.add_argument("--background", metavar="FILE",
+                   help="sensors mode: image, GIF or video behind the modules ('' for the solid colour)")
+    p.add_argument("--dim", type=int, metavar="PCT", help="sensors mode: darken the background by PCT percent")
+    p.add_argument("--layout", metavar="NAME|FILE",
+                   help="sensors mode: module layout: a preset (classic, ink_panels, top_stats, corner_clock) "
+                        "or a JSON file with a module list")
     p.set_defaults(fn=cmd_screen)
 
     p = sub.add_parser("config", help="print the config file path or contents")
