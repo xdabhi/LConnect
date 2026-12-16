@@ -246,6 +246,7 @@ class Service:
         coolant = None
         wireless_aio = False
         if self.wireless:
+            self.wireless.fan_overrides = dict(cfg.get("wireless_fans") or {})
             for d in self.wireless.snapshot():
                 if d.is_aio:
                     wireless_aio = True

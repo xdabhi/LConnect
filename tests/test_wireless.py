@@ -116,3 +116,34 @@ def test_controller_flow():
     assert [x[1] for x in chunks] == [0, 1, 2, 3] and chunks[0][2] == 8 and chunks[0][3] == 2
     rf = b"".join(x[4:] for x in chunks)
     assert rf[:21] == bytes([0x12, 0x10, 1, 2, 3, 4, 5, 6] + [9] * 6 + [2, 8, 1, 128, 128, 128, 0])
+
+
+# Alpha's HydroShift II LCD-S 360 CL, as the receiver reports it: 0 fans, though
+# three CL fans hang off the pump head and L-Connect 3 drives them through the AIO.
+H2S_CL = bytes.fromhex(
+    "63c687e566e18269dd6232dc080500a98c8d0b00f833317c0000001e0000000000000b0500000080001c"
+)
+
+
+def test_wireless_aio_reporting_no_fans_drives_three():
+    d = w.parse_record(H2S_CL)
+    assert d.kind == "h2s" and d.reported_fans == 0 and d.fan_count == 3
+    assert d.zone_led_counts() == [24, 24, 24, 24]
+    pwm = w.apply_pwm_constraints(d, [120, 120, 120, 128])
+    assert pwm[:3] == [120, 120, 120] and pwm[3] == 128
+
+
+def test_fan_count_override_from_config():
+    c = w.WirelessController()
+    c.tx = FakeBulk("tx", [])
+    rec = bytearray(H2S_CL)
+    rec[6:12] = bytes([9] * 6)  # bound to the fake master
+    c.rx = FakeBulk("rx", [bytes(rec)])
+    c.discover_master()
+    c.poll()
+    assert c.devices["63:c6:87:e5:66:e1"].fan_count == 3
+    c.fan_overrides = {"63:c6:87:e5:66:e1": 0}
+    c.poll()
+    d = c.devices["63:c6:87:e5:66:e1"]
+    assert d.fan_count == 0 and d.zone_led_counts() == [24]
+    assert w.apply_pwm_constraints(d, [120, 120, 120, 128]) == [0, 0, 0, 128]

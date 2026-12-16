@@ -32,6 +32,8 @@ DEFAULT_CONFIG: dict = {
     "sensors": {"cpu_temp": "auto", "gpu_temp": "auto"},
     # Pretty names chosen by the user
     "names": {},
+    # wireless device id -> fan count, for devices that report the wrong count
+    "wireless_fans": {},
 }
 
 DEFAULT_COOLING = {"mode": "curve", "curve": "Balanced", "percent": 50}
@@ -68,7 +70,7 @@ def config_path() -> Path:
 def _merge(base: dict, override: dict) -> dict:
     out = copy.deepcopy(base)
     for k, v in override.items():
-        if isinstance(v, dict) and isinstance(out.get(k), dict) and k not in ("cooling", "lighting", "screens", "curves", "names"):
+        if isinstance(v, dict) and isinstance(out.get(k), dict) and k not in ("cooling", "lighting", "screens", "curves", "names", "wireless_fans"):
             out[k] = _merge(out[k], v)
         else:
             out[k] = copy.deepcopy(v)

@@ -139,6 +139,7 @@ class WirelessDevice:
     mb_sync: bool
     coolant_temp: int | None
     last_seen: float = field(default_factory=time.monotonic)
+    reported_fans: int = -1  # fan count in the record, before any assumption or override
 
     @property
     def id(self) -> str:
@@ -190,6 +191,12 @@ class WirelessDevice:
         }
 
 
+# A wireless HydroShift II reports 0 fans even when fans hang off the pump head's
+# three fan ports (the 360 CL bundle). L-Connect 3 drives those ports through the
+# AIO anyway, so assume three unless the user configures another count.
+AIO_ASSUMED_FANS = 3
+
+
 def parse_record(rec: bytes) -> WirelessDevice | None:
     if len(rec) < RECORD_SIZE or rec[41] != 0x1C:
         return None
@@ -216,6 +223,9 @@ def parse_record(rec: bytes) -> WirelessDevice | None:
         kind = kind_from_fan_byte(first) if first else "unknown"
     rpms = [((rec[28 + 2 * i] & 0x0F) << 8) | rec[29 + 2 * i] for i in range(4)]
     is_aio = KINDS[kind].is_aio
+    reported = fan_count
+    if is_aio and fan_count == 0:
+        fan_count = AIO_ASSUMED_FANS
     return WirelessDevice(
         mac=mac,
         master_mac=bytes(rec[6:12]),
@@ -232,6 +242,7 @@ def parse_record(rec: bytes) -> WirelessDevice | None:
         effect_index=bytes(rec[20:24]),
         mb_sync=bool(rec[28] & 0x40),
         coolant_temp=(rec[27] or None) if is_aio else None,
+        reported_fans=reported,
     )
 
 
@@ -400,6 +411,7 @@ class WirelessController:
         self._lock = threading.RLock()
         self._pages = 1
         self.last_raw: list[bytes] = []  # raw GetDev records from the last poll, for diag
+        self.fan_overrides: dict[str, int] = {}  # device id -> fan count, from config
         self._order: list[str] = []  # our devices in the order the RX reports them
         self._last_frame: tuple[bytes, int, float] | None = None
         self._seq: dict[str, int] = {}
@@ -485,6 +497,8 @@ class WirelessController:
             if not dev:
                 continue
             dev.last_seen = now
+            if dev.id in self.fan_overrides:
+                dev.fan_count = max(0, min(4, int(self.fan_overrides[dev.id])))
             if dev.master_mac == self.master_mac:
                 seen_ours[dev.id] = dev
                 order.append(dev.id)
