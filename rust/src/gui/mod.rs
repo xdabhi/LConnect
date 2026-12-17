@@ -3,6 +3,7 @@
 //! The window talks to the daemon over the same IPC socket as the CLI. All
 //! socket calls run on a background thread so a slow daemon never freezes the UI.
 
+mod colour_dialog;
 pub mod pages;
 pub mod screens;
 pub mod theme;

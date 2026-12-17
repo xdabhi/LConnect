@@ -161,14 +161,26 @@ pub fn load_choice() -> &'static str {
 }
 
 pub fn save_choice(choice: &str) {
-    let choice = normalise(choice).unwrap_or("system");
+    save_pref("theme", json!(normalise(choice).unwrap_or("system")));
+}
+
+/// One value from gui.json.
+pub fn load_pref(key: &str) -> Option<Value> {
+    std::fs::read_to_string(prefs_path())
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .and_then(|v| v.get(key).cloned())
+}
+
+/// Write one value into gui.json, keeping the others.
+pub fn save_pref(key: &str, value: Value) {
     let path = prefs_path();
     let mut data = std::fs::read_to_string(&path)
         .ok()
         .and_then(|t| serde_json::from_str::<Value>(&t).ok())
         .filter(|v| v.is_object())
         .unwrap_or_else(|| json!({}));
-    data["theme"] = json!(choice);
+    data[key] = value;
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
