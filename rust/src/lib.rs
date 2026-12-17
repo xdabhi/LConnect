@@ -5,6 +5,9 @@ pub mod config;
 pub mod devices;
 pub mod draw;
 pub mod effects;
+pub mod fan_groups;
+#[cfg(feature = "gui")]
+pub mod gui;
 pub mod ids;
 pub mod ipc;
 pub mod layout;

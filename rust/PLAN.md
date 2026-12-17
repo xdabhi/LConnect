@@ -94,22 +94,29 @@ more boilerplate) or Qt through cxx-qt (same look, much heavier build).
       the daemon. LCD renders compared side by side with the Python output.
 - [x] 2. CLI: `daemon`, `gui`, `status [--json]`, `fan`, `light`, `screen`,
       `mc3` (`ram-cooler`), `memory-info`, `config`, `diag`.
-- [x] 3. Nix: `packages.lconnect-rs` (no GUI yet). `nix/module.nix` is
-      unchanged and runs either package.
-- [ ] 4. GUI. Until then the flake's default package stays the Python one.
+- [x] 3. Nix: `packages.lconnect-rs` (with the app) and
+      `packages.lconnect-rs-headless`. `nix/module.nix` is unchanged and runs
+      either package.
+- [x] 4. GUI in egui: Overview, Cooling (fan groups, curve editor, presets),
+      Lighting, Screens (with the LCD layout editor), RAM cooler, Settings
+      (OpenRGB, temperature sources, theme, service). Checked page by page
+      against the Qt app with a fake daemon; not yet run on real hardware.
+      No tray icon (egui has none). The flake's default package stays the
+      Python one until the Rust build has been tried on the hardware.
 
 ## Trying it next to the Python build
 
 The Rust CLI talks to the running Python daemon, so this is safe at any time:
 
-    nix run github:xdabhi/LConnect/rust#rs -- status
+    nix run github:xdabhi/LConnect/rust#rs-cli -- status
+    nix run github:xdabhi/LConnect/rust#rs        # the egui app, against the running daemon
 
 To run the Rust daemon on the hardware, stop the Python one first (only one
 process can hold the USB devices), then run it in a terminal and use either
 CLI or the Python GUI against it:
 
     sudo systemctl stop lconnect
-    LCONNECT_SOCKET=/run/user/$UID/lconnect-rs.sock nix run github:xdabhi/LConnect/rust#rs -- daemon
+    LCONNECT_SOCKET=/run/user/$UID/lconnect-rs.sock nix run github:xdabhi/LConnect/rust#rs-cli -- daemon
     LCONNECT_SOCKET=/run/user/$UID/lconnect-rs.sock lconnect status   # in another terminal
     sudo systemctl start lconnect      # back to Python afterwards
 

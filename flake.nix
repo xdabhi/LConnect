@@ -12,16 +12,18 @@
       packages = forAll (pkgs: rec {
         lconnect = pkgs.callPackage ./nix/package.nix { };
         lconnect-headless = pkgs.callPackage ./nix/package.nix { withGui = false; };
-        # Rust port: daemon and CLI so far, no GUI yet. Use it with
+        # Rust port (daemon, CLI and the egui app). Use it with
         # services.lconnect.package = lconnect.packages.${system}.lconnect-rs;
         lconnect-rs = pkgs.callPackage ./nix/rust-package.nix { };
+        lconnect-rs-headless = pkgs.callPackage ./nix/rust-package.nix { withGui = false; };
         default = lconnect;
       });
 
       apps = forAll (pkgs: {
         default = { type = "app"; program = "${self.packages.${pkgs.stdenv.hostPlatform.system}.default}/bin/lconnect-gui"; };
         cli = { type = "app"; program = "${self.packages.${pkgs.stdenv.hostPlatform.system}.default}/bin/lconnect"; };
-        rs = { type = "app"; program = "${self.packages.${pkgs.stdenv.hostPlatform.system}.lconnect-rs}/bin/lconnect"; };
+        rs = { type = "app"; program = "${self.packages.${pkgs.stdenv.hostPlatform.system}.lconnect-rs}/bin/lconnect-gui"; };
+        rs-cli = { type = "app"; program = "${self.packages.${pkgs.stdenv.hostPlatform.system}.lconnect-rs}/bin/lconnect"; };
       });
 
       overlays.default = final: _prev: {

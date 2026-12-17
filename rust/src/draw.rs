@@ -93,7 +93,7 @@ fn find_file(name: &str) -> Option<PathBuf> {
     font_dirs().iter().filter(|d| d.is_dir()).find_map(|d| walk_find(d, name, 8))
 }
 
-fn font_path_uncached(bold: bool, italic: bool, family: &str) -> Option<PathBuf> {
+pub fn font_path_uncached(bold: bool, italic: bool, family: &str) -> Option<PathBuf> {
     if !matches!(family, "" | "sans" | "default") {
         let (pattern, fc_name) = match font_files(family) {
             Some((p, n)) => (Some(p), n.to_string()),

@@ -11,7 +11,11 @@
 , dejavu_fonts
 , nerd-fonts
 , runCommand
-, withGui ? false # the app's screens aren't ported yet
+, libxkbcommon
+, libGL
+, wayland
+, xorg
+, withGui ? true # false builds only the daemon and CLI
 }:
 
 let
@@ -30,6 +34,12 @@ let
     LCONNECT_FONT_BOLD_ITALIC = "${dejavu}/DejaVuSans-BoldOblique.ttf";
   };
   cargoToml = lib.importTOML ../rust/Cargo.toml;
+  # egui opens these at run time (dlopen), so the app needs them on its library path.
+  guiLibs = [ libxkbcommon libGL wayland xorg.libX11 xorg.libXcursor xorg.libXi xorg.libXrandr ];
+  runtimeEnv = ''
+      --prefix PATH : ${lib.makeBinPath [ ffmpeg-headless fontconfig ]} \
+      ${lib.concatStringsSep " " (lib.mapAttrsToList (k: v: "--set-default ${k} ${v}") fontEnv)} \
+      --prefix LCONNECT_FONT_DIRS : ${lcdFonts}'';
 in
 rustPlatform.buildRustPackage (fontEnv // {
   pname = "lconnect-rs";
@@ -61,13 +71,14 @@ rustPlatform.buildRustPackage (fontEnv // {
 
   postInstall = ''
     wrapProgram $out/bin/lconnect \
-      --prefix PATH : ${lib.makeBinPath [ ffmpeg-headless fontconfig ]} \
-      ${lib.concatStringsSep " " (lib.mapAttrsToList (k: v: "--set-default ${k} ${v}") fontEnv)} \
-      --prefix LCONNECT_FONT_DIRS : ${lcdFonts}
+      ${runtimeEnv}
     install -Dm644 packaging/udev/60-lconnect.rules $out/lib/udev/rules.d/60-lconnect.rules
     install -Dm644 packaging/systemd/lconnect.service $out/lib/systemd/user/lconnect.service
     substituteInPlace $out/lib/systemd/user/lconnect.service --replace-fail "@BIN@" "$out/bin/lconnect"
   '' + lib.optionalString withGui ''
+    wrapProgram $out/bin/lconnect-gui \
+      ${runtimeEnv} \
+      --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath guiLibs}
     install -Dm644 packaging/lconnect.desktop $out/share/applications/lconnect.desktop
     install -Dm644 packaging/lconnect.svg $out/share/icons/hicolor/scalable/apps/lconnect.svg
   '';
