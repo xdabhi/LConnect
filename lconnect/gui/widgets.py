@@ -24,10 +24,14 @@ from . import theme
 class CurveEditor(QWidget):
     """Drag points to edit a temperature -> duty curve.
 
-    Double-click empty space to add a point, right-click a point to remove it.
+    Click a point to select it (``point_selected`` reports its index, -1 for
+    none), double-click empty space to add one, right-click a point to remove
+    it. ``set_rpm_range`` adds an RPM scale on the right for a pump, and
+    ``set_fixed`` shows a flat fixed speed instead of the curve.
     """
 
     changed = Signal(list)
+    point_selected = Signal(int)
 
     T_MIN, T_MAX = 20.0, 100.0
 
@@ -36,6 +40,9 @@ class CurveEditor(QWidget):
         self.points: list[list[float]] = [[30, 30], [60, 60], [80, 100]]
         self.current: float | None = None
         self.unit = "°C"
+        self.rpm_range: tuple[int, int] | None = None
+        self.fixed: float | None = None
+        self.selected = -1
         self._drag: int | None = None
         self.setMinimumHeight(260)
         self.setMouseTracking(True)
@@ -43,15 +50,45 @@ class CurveEditor(QWidget):
 
     def set_points(self, pts: list[list[float]]) -> None:
         self.points = sorted([list(map(float, p)) for p in pts]) or [[30, 30], [80, 100]]
+        self._select(-1)
         self.update()
 
     def set_current(self, temp: float | None) -> None:
         self.current = temp
         self.update()
 
+    def set_rpm_range(self, rng: tuple[int, int] | None) -> None:
+        self.rpm_range = rng
+        self.update()
+
+    def set_fixed(self, pct: float | None) -> None:
+        self.fixed = pct
+        if pct is not None:
+            self._select(-1)
+        self.update()
+
+    def set_point(self, i: int, t: float, d: float) -> None:
+        """Move point i (from the number fields), keeping it selected."""
+        if not 0 <= i < len(self.points):
+            return
+        pt = self.points[i]
+        pt[0] = float(max(self.T_MIN, min(self.T_MAX, t)))
+        pt[1] = float(max(0, min(100, d)))
+        self.points.sort()
+        self._select(next(k for k, p in enumerate(self.points) if p is pt))
+        self.update()
+        self.changed.emit([list(p) for p in self.points])
+
+    def _select(self, i: int) -> None:
+        if i != self.selected:
+            self.selected = i
+            self.point_selected.emit(i)
+
     # geometry
     def _area(self) -> QRectF:
-        return QRectF(48, 14, self.width() - 64, self.height() - 46)
+        right = 64 if self.rpm_range else 16
+        top = 26 if self.rpm_range else 14
+        return QRectF(48, top, self.width() - 48 - right, self.height() - 32 - top)
 
     def _to_px(self, t: float, d: float) -> QPointF:
         a = self._area()
@@ -84,59 +121,91 @@ class CurveEditor(QWidget):
             p.drawLine(QPointF(a.left(), pt.y()), QPointF(a.right(), pt.y()))
             p.setPen(theme.color("muted"))
             p.drawText(QRectF(0, pt.y() - 8, 42, 16), Qt.AlignRight | Qt.AlignVCenter, f"{d}%")
+            if self.rpm_range:
+                lo, hi = self.rpm_range
+                p.drawText(QRectF(a.right() + 6, pt.y() - 8, 56, 16), Qt.AlignLeft | Qt.AlignVCenter,
+                           f"{round(lo + d / 100 * (hi - lo))}")
+        if self.rpm_range:
+            p.drawText(QRectF(a.right() + 6, 0, 56, 16), Qt.AlignLeft | Qt.AlignVCenter, "RPM")
         for t in range(int(self.T_MIN), int(self.T_MAX) + 1, 10):
             pt = self._to_px(t, 0)
             p.setPen(grid)
             p.drawLine(QPointF(pt.x(), a.top()), QPointF(pt.x(), a.bottom()))
             p.setPen(theme.color("muted"))
             p.drawText(QRectF(pt.x() - 20, a.bottom() + 4, 40, 16), Qt.AlignCenter, f"{t}{self.unit}")
+        accent = theme.color("accent")
         pts = sorted(self.points)
-        path = QPainterPath(self._to_px(self.T_MIN, pts[0][1]))
-        for t, d in pts:
+        if self.fixed is not None:
+            pts_line = [[self.T_MIN, self.fixed], [self.T_MAX, self.fixed]]
+        else:
+            pts_line = pts
+        path = QPainterPath(self._to_px(self.T_MIN, pts_line[0][1]))
+        for t, d in pts_line:
             path.lineTo(self._to_px(t, d))
-        path.lineTo(self._to_px(self.T_MAX, pts[-1][1]))
+        path.lineTo(self._to_px(self.T_MAX, pts_line[-1][1]))
         fill = QPainterPath(path)
         fill.lineTo(self._to_px(self.T_MAX, 0))
         fill.lineTo(self._to_px(self.T_MIN, 0))
-        accent = theme.color("accent")
         c = QColor(accent)
         c.setAlpha(40)
         p.fillPath(fill, c)
         p.setPen(QPen(accent, 2.5))
         p.drawPath(path)
-        p.setBrush(QBrush(theme.color("handle")))
-        p.setPen(QPen(accent, 2))
-        for t, d in pts:
-            p.drawEllipse(self._to_px(t, d), 6, 6)
+        if self.fixed is None:
+            for i, (t, d) in enumerate(pts):
+                sel = i == self.selected
+                p.setBrush(QBrush(accent if sel else theme.color("handle")))
+                p.setPen(QPen(accent, 2))
+                p.drawEllipse(self._to_px(t, d), 7.5 if sel else 6, 7.5 if sel else 6)
         if self.current is not None:
             from ..config import interpolate
 
             x = self._to_px(max(self.T_MIN, min(self.T_MAX, self.current)), 0).x()
             p.setPen(QPen(theme.color("marker"), 1.5, Qt.DashLine))
             p.drawLine(QPointF(x, a.top()), QPointF(x, a.bottom()))
-            duty = interpolate(pts, self.current)
+            duty = self.fixed if self.fixed is not None else interpolate(pts, self.current)
+            label = f"{self.current:.0f}{self.unit} → {duty:.0f}%"
+            if self.rpm_range:
+                lo, hi = self.rpm_range
+                label += f" ({round(lo + duty / 100 * (hi - lo))} RPM)"
             p.setPen(theme.color("marker"))
-            p.drawText(QRectF(x + 6, a.top(), 140, 16), Qt.AlignLeft, f"{self.current:.0f}{self.unit} → {duty:.0f}%")
+            flip = x + 6 + 190 > a.right()
+            box = QRectF(x - 196, a.top(), 190, 16) if flip else QRectF(x + 6, a.top(), 190, 16)
+            p.drawText(box, Qt.AlignRight if flip else Qt.AlignLeft, label)
         p.end()
 
     def mousePressEvent(self, ev) -> None:
+        if self.fixed is not None or not self.isEnabled():
+            return
         i = self._hit(ev.position())
         if ev.button() == Qt.RightButton and i is not None and len(self.points) > 2:
             self.points.pop(i)
+            self._select(-1)
             self._emit()
         elif ev.button() == Qt.LeftButton:
             self._drag = i
+            self._select(-1 if i is None else i)
+            self.update()
 
     def mouseDoubleClickEvent(self, ev) -> None:
+        if self.fixed is not None or not self.isEnabled():
+            return
         if self._hit(ev.position()) is None:
-            self.points.append(list(self._from_px(ev.position())))
+            pt = list(self._from_px(ev.position()))
+            self.points.append(pt)
+            self.points.sort()
+            self._select(next(k for k, q in enumerate(self.points) if q is pt))
             self._emit()
 
     def mouseMoveEvent(self, ev) -> None:
         if self._drag is not None:
-            self.points[self._drag] = list(self._from_px(ev.position()))
+            pt = self.points[self._drag]
+            pt[0], pt[1] = self._from_px(ev.position())
+            self.points.sort()
+            self._drag = next(k for k, q in enumerate(self.points) if q is pt)
+            self._select(self._drag)
             self.update()
-        else:
+        elif self.fixed is None:
             self.setCursor(Qt.PointingHandCursor if self._hit(ev.position()) is not None else Qt.ArrowCursor)
 
     def mouseReleaseEvent(self, _ev) -> None:
@@ -148,6 +217,50 @@ class CurveEditor(QWidget):
         self.points.sort()
         self.update()
         self.changed.emit([list(p) for p in self.points])
+
+
+class ToggleSwitch(QWidget):
+    """A small on/off switch painted in the theme's colours."""
+
+    toggled = Signal(bool)
+
+    def __init__(self, checked: bool = False, parent=None) -> None:
+        super().__init__(parent)
+        self._checked = checked
+        self.setFixedSize(40, 22)
+        self.setCursor(Qt.PointingHandCursor)
+
+    def isChecked(self) -> bool:
+        return self._checked
+
+    def setChecked(self, on: bool) -> None:
+        if on != self._checked:
+            self._checked = on
+            self.update()
+            self.toggled.emit(on)
+
+    def mousePressEvent(self, ev) -> None:
+        if self.isEnabled() and ev.button() == Qt.LeftButton:
+            self.setChecked(not self._checked)
+
+    def paintEvent(self, _ev) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        r = QRectF(self.rect()).adjusted(1, 1, -1, -1)
+        on = self._checked
+        if not self.isEnabled():
+            track, knob = theme.color("border"), theme.color("disabled")
+        else:
+            track = theme.color("accent_button") if on else theme.color("border_strong")
+            knob = theme.color("handle")
+        p.setPen(Qt.NoPen)
+        p.setBrush(track)
+        p.drawRoundedRect(r, r.height() / 2, r.height() / 2)
+        d = r.height() - 6
+        x = r.right() - 3 - d if on else r.left() + 3
+        p.setBrush(knob)
+        p.drawEllipse(QRectF(x, r.top() + 3, d, d))
+        p.end()
 
 
 class LedPreview(QWidget):

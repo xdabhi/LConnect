@@ -14,12 +14,14 @@ from PySide6.QtGui import QAction, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
+    QButtonGroup,
     QCheckBox,
     QComboBox,
     QFileDialog,
     QFormLayout,
     QGridLayout,
     QHBoxLayout,
+    QHeaderView,
     QInputDialog,
     QLabel,
     QLineEdit,
@@ -28,12 +30,15 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMessageBox,
     QPushButton,
+    QRadioButton,
     QScrollArea,
     QSizePolicy,
     QSlider,
     QSpinBox,
     QStackedWidget,
     QSystemTrayIcon,
+    QTableWidget,
+    QTableWidgetItem,
     QMenu,
     QVBoxLayout,
     QWidget,
@@ -44,10 +49,11 @@ from .. import config as cfgmod
 from ..ipc import DaemonNotRunning, IpcClient
 from ..openrgb_bridge import selector_matches
 from ..sensors import METRICS
+from . import fan_groups as fg
 from . import theme
 from .layout_editor import LayoutEditor
 from ..devices import thermalright as tr
-from .widgets import Card, ColorButton, CurveEditor, LedPreview, Mc3Preview, StatTile, SwatchButton
+from .widgets import Card, ColorButton, CurveEditor, LedPreview, Mc3Preview, StatTile, SwatchButton, ToggleSwitch
 
 
 def slider(lo: int, hi: int, value: int) -> QSlider:
@@ -161,221 +167,403 @@ class OverviewPage(Page):
 
 # ---------------------------------------------------------------------------
 class CoolingPage(Page):
+    """Fan groups in a table, and a speed profile editor for the selected group."""
+
     title = "Cooling"
+    COLUMNS = ["#", "Group", "Control", "Temperature", "Speed", "Fans"]
+    MODES = ["curve", "fixed", "hardware"]
 
     def __init__(self, app) -> None:
         super().__init__(app)
-        row = QHBoxLayout()
-        self.targets = QListWidget()
-        self.targets.setFixedWidth(260)
-        self.targets.currentRowChanged.connect(self._load_target)
-        row.addWidget(self.targets)
-
-        right = QVBoxLayout()
-        self.fan_card = Card("Fans")
-        f = QFormLayout()
-        self.fan_mode = QComboBox()
-        self.fan_mode.addItems(["Curve", "Fixed speed", "Hardware default"])
-        self.fan_curve = QComboBox()
-        self.fan_sensor = QComboBox()
-        w, self.fan_fixed = labeled_slider(0, 100, 50)
-        f.addRow("Mode", self.fan_mode)
-        f.addRow("Curve", self.fan_curve)
-        f.addRow("Temperature", self.fan_sensor)
-        f.addRow("Fixed speed", w)
-        self.fan_card.body.addLayout(f)
-        right.addWidget(self.fan_card)
-
-        self.pump_card = Card("Pump")
-        p = QFormLayout()
-        self.pump_mode = QComboBox()
-        self.pump_mode.addItems(["Curve", "Fixed speed", "Hardware default"])
-        self.pump_curve = QComboBox()
-        self.pump_sensor = QComboBox()
-        w2, self.pump_fixed = labeled_slider(0, 100, 80)
-        p.addRow("Mode", self.pump_mode)
-        p.addRow("Curve", self.pump_curve)
-        p.addRow("Temperature", self.pump_sensor)
-        p.addRow("Fixed speed", w2)
-        self.pump_card.body.addLayout(p)
-        right.addWidget(self.pump_card)
-
-        apply = QPushButton("Apply")
-        apply.setObjectName("primary")
-        apply.clicked.connect(self._apply_target)
-        right.addWidget(apply, alignment=Qt.AlignRight)
-        right.addStretch()
-        row.addLayout(right, 1)
-        self.body.addLayout(row)
-
-        cc = Card("Fan curves")
-        top = QHBoxLayout()
-        self.curve_pick = QComboBox()
-        self.curve_pick.currentTextChanged.connect(self._load_curve)
-        self.curve_sensor = QComboBox()
-        new = QPushButton("New")
-        new.clicked.connect(self._new_curve)
-        delete = QPushButton("Delete")
-        delete.clicked.connect(self._delete_curve)
-        save = QPushButton("Save curve")
-        save.setObjectName("primary")
-        save.clicked.connect(self._save_curve)
-        top.addWidget(QLabel("Curve"))
-        top.addWidget(self.curve_pick, 1)
-        top.addWidget(QLabel("Default sensor"))
-        top.addWidget(self.curve_sensor, 1)
-        top.addWidget(new)
-        top.addWidget(delete)
-        top.addWidget(save)
-        cc.body.addLayout(top)
-        self.editor = CurveEditor()
-        cc.body.addWidget(self.editor)
-        hint = QLabel("Drag points · double-click to add · right-click to remove")
-        hint.setObjectName("muted")
-        cc.body.addWidget(hint)
-        self.body.addWidget(cc, 1)
-        self._ids: list[tuple[str, str]] = []
+        self._groups: list[dict] = []
+        self._keys: list[tuple[str, str]] = []
         self._values: dict = {}
+        self._loading = False
+
+        # --- fan groups ---------------------------------------------------
+        gc = Card("Fan groups")
+        head = QHBoxLayout()
+        head.addWidget(gc.title)
+        head.addStretch()
+        self.mb_sync = ToggleSwitch(False)
+        self.mb_sync.setEnabled(False)
+        self.mb_sync_label = QLabel("MB RPM Sync")
+        self.mb_sync_label.setEnabled(False)
+        tip = ("Letting the motherboard's fan header set the speed isn't supported on Linux yet, "
+               "so LConnect always sets the speed itself.")
+        for w in (self.mb_sync, self.mb_sync_label):
+            w.setToolTip(tip)
+        head.addWidget(self.mb_sync_label)
+        head.addWidget(self.mb_sync)
+        gc.layout().removeWidget(gc.title)
+        gc.layout().insertLayout(0, head)
+        note = QLabel("MB RPM Sync isn't supported on Linux yet, so LConnect always sets the speed.")
+        note.setObjectName("muted")
+        note.setAlignment(Qt.AlignRight)
+        gc.body.addWidget(note)
+
+        self.table = QTableWidget(0, len(self.COLUMNS))
+        self.table.setHorizontalHeaderLabels(self.COLUMNS)
+        self.table.verticalHeader().setVisible(False)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.table.setFocusPolicy(Qt.NoFocus)
+        self.table.setShowGrid(False)
+        self.table.setWordWrap(False)
+        hdr = self.table.horizontalHeader()
+        hdr.setHighlightSections(False)
+        hdr.setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        for col, mode in enumerate([QHeaderView.ResizeToContents, QHeaderView.Stretch, QHeaderView.ResizeToContents,
+                                    QHeaderView.ResizeToContents, QHeaderView.ResizeToContents,
+                                    QHeaderView.ResizeToContents]):
+            hdr.setSectionResizeMode(col, mode)
+        self.table.verticalHeader().setDefaultSectionSize(36)
+        self.table.itemSelectionChanged.connect(self._row_changed)
+        gc.body.addWidget(self.table)
+        self.empty = QLabel("No fan groups found. Wireless fans, wireless AIOs and HydroShift II pumps show up here.")
+        self.empty.setObjectName("muted")
+        gc.body.addWidget(self.empty)
+        self.body.addWidget(gc)
+
+        # --- speed profile -----------------------------------------------
+        self.prof = Card("Speed profile")
+        top = QHBoxLayout()
+        self.mode_btns = []
+        group = QButtonGroup(self)
+        for i, label in enumerate(["Curve", "Fixed speed", "Hardware default"]):
+            b = QRadioButton(label)
+            group.addButton(b, i)
+            self.mode_btns.append(b)
+            top.addWidget(b)
+        group.idToggled.connect(self._mode_toggled)
+        top.addSpacing(24)
+        top.addStretch()
+        top.addWidget(QLabel("Temperature"))
+        self.sensor = QComboBox()
+        self.sensor.setMinimumWidth(150)
+        self.sensor.currentIndexChanged.connect(self._sensor_changed)
+        top.addWidget(self.sensor)
+        self.prof.body.addLayout(top)
+
+        # curve controls: preset, selected point, default
+        self.curve_row = QWidget()
+        cr = QHBoxLayout(self.curve_row)
+        cr.setContentsMargins(0, 4, 0, 0)
+        cr.addWidget(QLabel("Preset"))
+        self.preset = QComboBox()
+        self.preset.setMinimumWidth(140)
+        self.preset.activated.connect(self._preset_picked)
+        cr.addWidget(self.preset)
+        self.save_preset = QPushButton("Save as preset…")
+        self.save_preset.clicked.connect(self._save_preset)
+        cr.addWidget(self.save_preset)
+        self.del_preset = QPushButton("Delete preset")
+        self.del_preset.clicked.connect(self._delete_preset)
+        cr.addWidget(self.del_preset)
+        cr.addStretch()
+        cr.addWidget(QLabel("Point"))
+        self.pt_temp = QSpinBox()
+        self.pt_temp.setRange(int(CurveEditor.T_MIN), int(CurveEditor.T_MAX))
+        self.pt_temp.setSuffix(" °C")
+        self.pt_duty = QSpinBox()
+        self.pt_duty.setRange(0, 100)
+        self.pt_duty.setSuffix(" %")
+        self.pt_rpm = QLabel()
+        self.pt_rpm.setObjectName("muted")
+        for s in (self.pt_temp, self.pt_duty):
+            s.setMinimumWidth(84)
+            s.valueChanged.connect(self._point_edited)
+            cr.addWidget(s)
+        cr.addWidget(self.pt_rpm)
+        self.prof.body.addWidget(self.curve_row)
+
+        # fixed speed
+        self.fixed_row = QWidget()
+        fr = QHBoxLayout(self.fixed_row)
+        fr.setContentsMargins(0, 4, 0, 0)
+        fr.addWidget(QLabel("Speed"))
+        self.fixed = slider(0, 100, 50)
+        self.fixed_lab = QLabel()
+        self.fixed_lab.setMinimumWidth(130)
+        self.fixed.valueChanged.connect(self._fixed_changed)
+        fr.addWidget(self.fixed, 1)
+        fr.addWidget(self.fixed_lab)
+        self.prof.body.addWidget(self.fixed_row)
+
+        self.hw_note = QLabel("LConnect leaves this group alone: the fan controller or the motherboard sets its speed.")
+        self.hw_note.setObjectName("muted")
+        self.hw_note.setWordWrap(True)
+        self.prof.body.addWidget(self.hw_note)
+
+        self.editor = CurveEditor()
+        self.editor.changed.connect(self._curve_edited)
+        self.editor.point_selected.connect(self._point_selected)
+        self.prof.body.addWidget(self.editor, 1)
+
+        bottom = QHBoxLayout()
+        self.hint = QLabel("Click a point to select it · drag to move · double-click to add · right-click to remove")
+        self.hint.setObjectName("muted")
+        bottom.addWidget(self.hint)
+        bottom.addStretch(1)
+        default = QPushButton("Default")
+        default.setToolTip("Put this group back to LConnect's default settings (not applied until you press Apply)")
+        default.clicked.connect(self._default)
+        bottom.addWidget(default)
+        self.apply_btn = QPushButton("Apply")
+        self.apply_btn.setObjectName("primary")
+        self.apply_btn.clicked.connect(self._apply)
+        bottom.addWidget(self.apply_btn)
+        self.prof.body.addLayout(bottom)
+        self.body.addWidget(self.prof, 1)
+
+        self._custom = False  # editor holds the row's own points rather than a preset's
+        self._load_row(-1)
+
+    # --- helpers -----------------------------------------------------------
+    def _current(self) -> dict | None:
+        rows = self.table.selectionModel().selectedRows()
+        r = rows[0].row() if rows else -1
+        return self._groups[r] if 0 <= r < len(self._groups) else None
+
+    def _mode(self) -> str:
+        i = max(0, next((k for k, b in enumerate(self.mode_btns) if b.isChecked()), 0))
+        return self.MODES[i]
 
     def _sensor_choices(self) -> list[str]:
-        return ["cpu_temp", "gpu_temp", "coolant_temp"] + [s for s in self.app.sensor_sources if s.startswith("hwmon:")]
+        return fg.BASE_SENSORS + [s for s in self.app.sensor_sources if s.startswith("hwmon:")]
 
+    def _fill_sensors(self, key: str) -> None:
+        self.sensor.blockSignals(True)
+        self.sensor.clear()
+        for k in self._sensor_choices():
+            self.sensor.addItem(fg.sensor_label(k) if k in fg.SENSOR_LABELS else k, k)
+        i = self.sensor.findData(key)
+        if i < 0:
+            self.sensor.addItem(key, key)
+            i = self.sensor.count() - 1
+        self.sensor.setCurrentIndex(i)
+        self.sensor.blockSignals(False)
+
+    def _fill_presets(self, current: str | None) -> None:
+        self.preset.blockSignals(True)
+        self.preset.clear()
+        if current is None:
+            self.preset.addItem("Custom", None)
+        for name in fg.presets(self.app.cfg):
+            self.preset.addItem(name, name)
+        i = self.preset.findData(current) if current is not None else 0
+        self.preset.setCurrentIndex(max(0, i))
+        self.preset.blockSignals(False)
+        self.del_preset.setEnabled(current is not None and current not in cfgmod.DEFAULT_CURVES)
+
+    def _rpm_range(self) -> tuple[int, int] | None:
+        g = self._current()
+        return g.get("pump_rpm_range") if g else None
+
+    def _rpm_suffix(self, pct: float) -> str:
+        rng = self._rpm_range()
+        return f"≈ {fg.pct_to_rpm(pct, rng)} RPM" if rng else ""
+
+    def _update_visibility(self) -> None:
+        mode = self._mode()
+        has = self._current() is not None
+        self.curve_row.setVisible(mode == "curve")
+        self.fixed_row.setVisible(mode == "fixed")
+        self.hw_note.setVisible(mode == "hardware")
+        self.hint.setVisible(mode == "curve")
+        self.editor.setEnabled(has and mode != "hardware")
+        self.editor.set_fixed(self.fixed.value() if mode == "fixed" else None)
+        self.sensor.setEnabled(has and mode == "curve")
+
+    # --- config / status ------------------------------------------------------
     def on_config(self) -> None:
-        cfg = self.app.cfg
-        names = sorted(cfg.get("curves", {}))
-        for combo in (self.fan_curve, self.pump_curve):
-            cur = combo.currentText()
-            combo.blockSignals(True)
-            combo.clear()
-            combo.addItems(names)
-            if cur in names:
-                combo.setCurrentText(cur)
-            combo.blockSignals(False)
-        cur = self.curve_pick.currentText()
-        self.curve_pick.blockSignals(True)
-        self.curve_pick.clear()
-        self.curve_pick.addItems(names)
-        self.curve_pick.setCurrentText(cur if cur in names else (names[0] if names else ""))
-        self.curve_pick.blockSignals(False)
-        self.curve_sensor.clear()
-        self.curve_sensor.addItems(self._sensor_choices())
-        for combo in (self.fan_sensor, self.pump_sensor):
-            cur = combo.currentData()
-            combo.blockSignals(True)
-            combo.clear()
-            combo.addItem("Same as the curve", "")
-            for key in self._sensor_choices():
-                combo.addItem(self.SENSOR_LABELS.get(key, key), key)
-            self._set_sensor(combo, cur or "")
-            combo.blockSignals(False)
-        self._load_curve(self.curve_pick.currentText())
+        self._load_row(self._row())
+
+    def _row(self) -> int:
+        rows = self.table.selectionModel().selectedRows()
+        return rows[0].row() if rows else -1
 
     def on_status(self, st: dict) -> None:
         self._values = st.get("values", {})
-        # An AIO gets two entries, its fans and its pump, each with its own settings.
-        ids: list[tuple[str, str]] = []
-        labels: list[str] = []
-        for d in st.get("devices", []):
-            if not (d["type"] == "wireless" or (d["type"] == "lcd" and d.get("is_aio") and not d.get("wireless_mode"))):
-                continue
-            fans = d.get("fan_count", 0) if d["type"] == "wireless" else 3
-            ids.append((d["id"], "fans"))
-            labels.append(f"{d['display']}  ({fans} {'radiator fans' if d.get('is_aio') else 'fans'})")
-            if d.get("is_aio"):
-                ids.append((d["id"], "pump"))
-                labels.append(f"{d['display']}  (pump)")
-        if ids != self._ids:
-            self._ids = ids
-            cur = self.targets.currentRow()
-            self.targets.blockSignals(True)
-            self.targets.clear()
-            for label in labels:
-                self.targets.addItem(QListWidgetItem(label))
-            self.targets.blockSignals(False)
-            self.targets.setCurrentRow(max(0, min(cur, len(ids) - 1)) if ids else -1)
-            self._load_target(self.targets.currentRow())
-        curve = self.app.cfg.get("curves", {}).get(self.curve_pick.currentText(), {})
-        self.editor.set_current(self._values.get(curve.get("sensor", "cpu_temp")))
-
-    SENSOR_LABELS = {"cpu_temp": "CPU temperature", "gpu_temp": "GPU temperature", "coolant_temp": "Coolant temperature"}
-
-    def _set_sensor(self, combo: QComboBox, key: str) -> None:
-        i = combo.findData(key)
-        if i < 0:
-            combo.addItem(key, key)
-            i = combo.count() - 1
-        combo.setCurrentIndex(i)
-
-    def _mode_index(self, mode: str) -> int:
-        return {"curve": 0, "fixed": 1, "hardware": 2}.get(mode, 0)
-
-    def _load_target(self, row: int) -> None:
-        if row < 0 or row >= len(self._ids):
-            self.fan_card.setEnabled(False)
-            self.pump_card.setVisible(False)
-            return
-        dev_id, part = self._ids[row]
-        self.fan_card.setEnabled(True)
-        self.fan_card.setVisible(part == "fans")
-        c = cfgmod.cooling_for(self.app.cfg, dev_id)
-        self.fan_mode.setCurrentIndex(self._mode_index(c["mode"]))
-        self.fan_curve.setCurrentText(c["curve"])
-        self._set_sensor(self.fan_sensor, c.get("sensor") or "")
-        self.fan_fixed.setValue(int(c["percent"]))
-        self.pump_card.setVisible(part == "pump")
-        if part == "pump":
-            p = cfgmod.pump_for(self.app.cfg, dev_id)
-            self.pump_mode.setCurrentIndex(self._mode_index(p["mode"]))
-            self.pump_curve.setCurrentText(p["curve"])
-            self._set_sensor(self.pump_sensor, p.get("sensor") or "")
-            self.pump_fixed.setValue(int(p["percent"]))
-
-    def _apply_target(self) -> None:
-        row = self.targets.currentRow()
-        if row < 0:
-            return
-        dev_id, part = self._ids[row]
-        modes = ["curve", "fixed", "hardware"]
-        entry = self.app.cfg.setdefault("cooling", {}).setdefault(dev_id, {})
-        if part == "fans":
-            entry.update(mode=modes[self.fan_mode.currentIndex()], curve=self.fan_curve.currentText(),
-                         percent=self.fan_fixed.value(), sensor=self.fan_sensor.currentData() or "")
+        groups = fg.groups(st)
+        keys = [(g["dev_id"], g["part"]) for g in groups]
+        self._groups = groups
+        if keys != self._keys:
+            prev = self._keys[self._row()] if 0 <= self._row() < len(self._keys) else None
+            self._keys = keys
+            self.table.blockSignals(True)
+            self.table.setRowCount(len(groups))
+            self.table.blockSignals(False)
+            self._fill_table()
+            row = keys.index(prev) if prev in keys else (0 if keys else -1)
+            if row >= 0:
+                self.table.selectRow(row)
+            self._load_row(row)
         else:
-            entry["pump"] = {"mode": modes[self.pump_mode.currentIndex()], "curve": self.pump_curve.currentText(),
-                             "percent": self.pump_fixed.value(), "sensor": self.pump_sensor.currentData() or ""}
-        self.app.push_config()
+            self._fill_table()
+        self.table.setVisible(bool(groups))
+        self.empty.setVisible(not groups)
+        rows = max(1, len(groups))
+        self.table.setFixedHeight(self.table.horizontalHeader().sizeHint().height() + 36 * rows + 4)
+        g = self._current()
+        if g:
+            self.editor.set_current(self._values.get(self.sensor.currentData() or "cpu_temp"))
 
-    def _load_curve(self, name: str) -> None:
-        curve = self.app.cfg.get("curves", {}).get(name)
-        if not curve:
+    def _fill_table(self) -> None:
+        cfg = self.app.cfg
+        for r, g in enumerate(self._groups):
+            spec = fg.spec_for(cfg, g["dev_id"], g["part"])
+            cells = [
+                str(r + 1),
+                g["name"],
+                fg.control_text(cfg, spec),
+                fg.temp_text(cfg, spec, self._values),
+                fg.speed_text(g, spec),
+                "Pump" if g["part"] == "pump" else str(g["count"]),
+            ]
+            for c, text in enumerate(cells):
+                item = self.table.item(r, c)
+                if item is None:
+                    item = QTableWidgetItem()
+                    self.table.setItem(r, c, item)
+                if item.text() != text:
+                    item.setText(text)
+
+    # --- editor -----------------------------------------------------------------
+    def _row_changed(self) -> None:
+        self._load_row(self._row())
+
+    def _load_row(self, row: int) -> None:
+        g = self._groups[row] if 0 <= row < len(self._groups) else None
+        self.prof.setEnabled(g is not None)
+        if g is None:
+            self.prof.title.setText("Speed profile")
+            self.editor.set_rpm_range(None)
+            self._update_visibility()
             return
-        sensor = curve.get("sensor", "cpu_temp")
-        if self.curve_sensor.findText(sensor) < 0:
-            self.curve_sensor.addItem(sensor)
-        self.curve_sensor.setCurrentText(sensor)
-        self.editor.set_points(curve.get("points", []))
+        self._show_spec(g, fg.spec_for(self.app.cfg, g["dev_id"], g["part"]))
 
-    def _save_curve(self) -> None:
-        name = self.curve_pick.currentText()
-        if not name:
+    def _show_spec(self, g: dict, spec: dict) -> None:
+        cfg = self.app.cfg
+        self._loading = True
+        self.prof.title.setText(f"Speed profile · {g['name']}")
+        self.mode_btns[self.MODES.index(spec.get("mode", "curve")) if spec.get("mode") in self.MODES else 0].setChecked(True)
+        self._fill_sensors(fg.effective_sensor(cfg, spec))
+        self._sensor_changed(0)
+        curve = spec.get("curve", "")
+        self._custom = fg.is_custom(curve)
+        self._fill_presets(None if self._custom else curve)
+        self.editor.set_rpm_range(g.get("pump_rpm_range"))
+        self.editor.set_points(fg.curve_points(cfg, curve))
+        self.fixed.setValue(int(spec.get("percent", 50)))
+        self._fixed_changed(self.fixed.value())
+        self._loading = False
+        self._update_visibility()
+        self._point_selected(-1)
+
+    def _mode_toggled(self, _id: int, on: bool) -> None:
+        if on:
+            self._update_visibility()
+
+    def _sensor_changed(self, _i: int) -> None:
+        self.editor.set_current(self._values.get(self.sensor.currentData() or "cpu_temp"))
+
+    def _fixed_changed(self, v: int) -> None:
+        extra = self._rpm_suffix(v)
+        self.fixed_lab.setText(f"{v}%" + (f"  ({extra})" if extra else ""))
+        if self._mode() == "fixed":
+            self.editor.set_fixed(v)
+
+    def _preset_picked(self, _i: int) -> None:
+        name = self.preset.currentData()
+        if name is None:
             return
-        self.app.cfg["curves"][name] = {"sensor": self.curve_sensor.currentText(), "points": self.editor.points}
+        self._custom = False
+        self.editor.set_points(fg.curve_points(self.app.cfg, name))
+        # a preset brings its own temperature source
+        sensor = self.app.cfg.get("curves", {}).get(name, {}).get("sensor")
+        if sensor:
+            self._fill_sensors(sensor)
+            self._sensor_changed(0)
+        self._fill_presets(name)
+
+    def _curve_edited(self, _pts) -> None:
+        if not self._custom:
+            self._custom = True
+            self._fill_presets(None)
+        self._point_selected(self.editor.selected)
+
+    def _point_selected(self, i: int) -> None:
+        on = 0 <= i < len(self.editor.points)
+        for s in (self.pt_temp, self.pt_duty):
+            s.setEnabled(on)
+            s.blockSignals(True)
+        if on:
+            t, d = self.editor.points[i]
+            self.pt_temp.setValue(int(t))
+            self.pt_duty.setValue(int(d))
+            self.pt_rpm.setText(self._rpm_suffix(d))
+        else:
+            self.pt_rpm.setText("")
+        for s in (self.pt_temp, self.pt_duty):
+            s.blockSignals(False)
+
+    def _point_edited(self, _v: int) -> None:
+        i = self.editor.selected
+        if i >= 0:
+            self.editor.set_point(i, self.pt_temp.value(), self.pt_duty.value())
+
+    def _default(self) -> None:
+        g = self._current()
+        if g:
+            self._show_spec(g, fg.default_spec(g["part"]))
+
+    def _save_preset(self) -> None:
+        name, ok = QInputDialog.getText(self, "Save as preset", "Name:")
+        name = name.strip()
+        if not ok or not name:
+            return
+        if fg.is_custom(name):
+            QMessageBox.warning(self, "LConnect", "Pick a name that doesn't start with \"custom:\".")
+            return
+        self.app.cfg.setdefault("curves", {})[name] = {
+            "sensor": self.sensor.currentData() or "cpu_temp",
+            "points": [list(p) for p in self.editor.points],
+        }
         self.app.push_config()
+        self._custom = False
+        self._fill_presets(name)
 
-    def _new_curve(self) -> None:
-        name, ok = QInputDialog.getText(self, "New curve", "Name:")
-        if ok and name:
-            self.app.cfg["curves"][name] = {"sensor": "cpu_temp", "points": [[30, 30], [60, 60], [80, 100]]}
-            self.app.push_config()
-            self.on_config()
-            self.curve_pick.setCurrentText(name)
+    def _delete_preset(self) -> None:
+        name = self.preset.currentData()
+        if not name or name in cfgmod.DEFAULT_CURVES:
+            return
+        users = [k for k, v in self.app.cfg.get("cooling", {}).items()
+                 if v.get("curve") == name or (v.get("pump") or {}).get("curve") == name]
+        if users:
+            QMessageBox.information(self, "LConnect", f"“{name}” is still used by {len(users)} group(s). "
+                                    "Pick another preset for them first.")
+            return
+        del self.app.cfg["curves"][name]
+        self.app.push_config()
+        self._custom = True
+        self._fill_presets(None)
 
-    def _delete_curve(self) -> None:
-        name = self.curve_pick.currentText()
-        if name and len(self.app.cfg["curves"]) > 1:
-            del self.app.cfg["curves"][name]
-            self.app.push_config()
-            self.on_config()
+    def _apply(self) -> None:
+        g = self._current()
+        if not g:
+            return
+        fg.apply_row(
+            self.app.cfg, g["dev_id"], g["part"],
+            mode=self._mode(),
+            sensor=self.sensor.currentData() or "cpu_temp",
+            percent=self.fixed.value(),
+            preset=None if self._custom else self.preset.currentData(),
+            points=self.editor.points,
+        )
+        self.app.push_config()
+        self._fill_table()
 
 
 # ---------------------------------------------------------------------------

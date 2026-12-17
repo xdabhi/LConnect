@@ -92,7 +92,7 @@ A list saved from the GUI takes precedence over the NixOS option. Devices you do
 
 ## Using it
 
-The GUI has six pages: **Overview** (sensors and devices), **Cooling** (modes and a drag-and-drop curve editor), **Lighting** (effects with a live preview), **Screens** (LCD content with a preview), **RAM cooler** (Thermalright MC-3 Digital) and **Settings** (OpenRGB, temperature sources and the theme).
+The GUI has six pages: **Overview** (sensors and devices), **Cooling** (a table of fan groups with live temperature and speed, and a speed profile editor with a drag-and-drop curve for the selected group), **Lighting** (effects with a live preview), **Screens** (LCD content with a preview), **RAM cooler** (Thermalright MC-3 Digital) and **Settings** (OpenRGB, temperature sources and the theme).
 
 ### Dark and light theme
 

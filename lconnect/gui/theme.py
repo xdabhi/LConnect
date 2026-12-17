@@ -138,6 +138,18 @@ QCheckBox::indicator:hover, QListWidget::indicator:hover {{ border-color: {accen
 QCheckBox::indicator:checked, QListWidget::indicator:checked {{ background: {accent_button}; border-color: {accent_button}; image: url("{icons}/check.png"); }}
 QCheckBox::indicator:disabled, QListWidget::indicator:disabled {{ background: {window}; border-color: {border}; }}
 QCheckBox::indicator:checked:disabled, QListWidget::indicator:checked:disabled {{ background: {disabled}; border-color: {disabled}; }}
+QRadioButton {{ spacing: 8px; }}
+QRadioButton:disabled {{ color: {disabled}; }}
+QRadioButton::indicator {{ width: 16px; height: 16px; border: 1px solid {border_strong}; border-radius: 9px; background: {input}; }}
+QRadioButton::indicator:hover {{ border-color: {accent}; }}
+QRadioButton::indicator:checked {{ border: 5px solid {accent_button}; background: {handle}; width: 8px; height: 8px; }}
+QRadioButton::indicator:disabled {{ background: {window}; border-color: {border}; }}
+QTableWidget {{ background: {input}; border: 1px solid {border}; border-radius: 8px; outline: none; gridline-color: {border}; selection-background-color: {selection}; selection-color: {accent}; }}
+QTableWidget::item {{ padding: 6px 8px; border-bottom: 1px solid {border}; }}
+QTableWidget::item:selected {{ background: {selection}; color: {accent}; }}
+QHeaderView {{ background: {input}; border: none; }}
+QHeaderView::section {{ background: {card}; color: {muted}; border: none; border-bottom: 1px solid {border_strong}; padding: 6px 8px; font-size: 11px; font-weight: 600; }}
+QTableCornerButton::section {{ background: {card}; border: none; }}
 QSlider::groove:horizontal {{ height: 6px; background: {border}; border-radius: 3px; }}
 QSlider::sub-page:horizontal {{ background: {accent_button}; border-radius: 3px; }}
 QSlider::sub-page:horizontal:disabled {{ background: {disabled}; }}
