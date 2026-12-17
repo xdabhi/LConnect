@@ -15,6 +15,11 @@
 , libGL
 , wayland
 , xorg
+  # nixpkgs renamed the xorg.* libraries; the defaults keep older nixpkgs working.
+, libx11 ? xorg.libX11
+, libxcursor ? xorg.libXcursor
+, libxi ? xorg.libXi
+, libxrandr ? xorg.libXrandr
 , withGui ? true # false builds only the daemon and CLI
 }:
 
@@ -35,7 +40,7 @@ let
   };
   cargoToml = lib.importTOML ../rust/Cargo.toml;
   # egui opens these at run time (dlopen), so the app needs them on its library path.
-  guiLibs = [ libxkbcommon libGL wayland xorg.libX11 xorg.libXcursor xorg.libXi xorg.libXrandr ];
+  guiLibs = [ libxkbcommon libGL wayland libx11 libxcursor libxi libxrandr ];
   runtimeEnv = ''
       --prefix PATH : ${lib.makeBinPath [ ffmpeg-headless fontconfig ]} \
       ${lib.concatStringsSep " " (lib.mapAttrsToList (k: v: "--set-default ${k} ${v}") fontEnv)} \
