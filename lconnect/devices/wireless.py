@@ -172,6 +172,14 @@ class WirelessDevice:
     def led_count(self) -> int:
         return sum(self.zone_led_counts())
 
+    @property
+    def rpm_sync_suspected(self) -> bool:
+        """An AIO that reports no fans has L-Connect's "MB RPM Sync" on: its fans then follow the
+        motherboard header and ignore wireless speed commands (seen on a HydroShift II LCD-S 360 CL;
+        after turning the sync off in L-Connect 3 it reported its 3 fans and took speed commands).
+        No command to turn it off is known yet, so this is only reported."""
+        return self.is_aio and self.reported_fans == 0
+
     def to_dict(self) -> dict:
         return {
             "id": self.id,
@@ -186,14 +194,17 @@ class WirelessDevice:
             "pwm": self.current_pwm,
             "coolant_temp": self.coolant_temp,
             "mb_sync": self.mb_sync,
+            "rpm_sync": self.rpm_sync_suspected,
             "zones": self.zone_led_counts(),
             "is_aio": self.is_aio,
         }
 
 
-# A wireless HydroShift II reports 0 fans even when fans hang off the pump head's
-# three fan ports (the 360 CL bundle). L-Connect 3 drives those ports through the
-# AIO anyway, so assume three unless the user configures another count.
+# A wireless HydroShift II reports 0 fans while L-Connect's "MB RPM Sync" is on: its
+# fans then follow the motherboard header, but their lights still come through the AIO.
+# Assume three (the 360 bundles) so the fan LEDs still get colours; set a count under
+# "wireless_fans" in the config for other setups. Once the sync is off the AIO reports
+# its real count and this isn't used.
 AIO_ASSUMED_FANS = 3
 
 

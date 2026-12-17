@@ -256,7 +256,7 @@ def cmd_diag(args) -> None:
                 print(f"  raw {mac_str(rec[:6])} type={rec[18] if len(rec) > 18 else '?'} {why or 'device'}: {rec.hex()}")
             for d in list(w.devices.values()) + list(w.others.values()):
                 bound = "bound" if d.master_mac == w.master_mac else f"master {mac_str(d.master_mac)}"
-                print(f"  {d.info.name:<34} {d.id} rx={d.rx_type} ch={d.channel} fans={d.fan_count}{'' if d.reported_fans == d.fan_count else f' (reports {d.reported_fans})'} rpm={d.fan_rpms} pwm={d.current_pwm} types={d.fan_types.hex()} effect={d.effect_index.hex()} mbsync={int(d.mb_sync)} seq={d.cmd_seq} {bound}")
+                print(f"  {d.info.name:<34} {d.id} rx={d.rx_type} ch={d.channel} fans={d.fan_count}{'' if d.reported_fans == d.fan_count else f' (reports {d.reported_fans})'} rpm={d.fan_rpms} pwm={d.current_pwm} types={d.fan_types.hex()} effect={d.effect_index.hex()} mblight={int(d.mb_sync)}{' rpm-sync=likely-on' if d.rpm_sync_suspected else ''} seq={d.cmd_seq} {bound}")
         finally:
             w.close()
     from .devices import thermalright as tr

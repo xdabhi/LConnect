@@ -161,3 +161,13 @@ def test_group_sensor_overrides_curve_sensor():
     curves = {"Balanced": {"sensor": "cpu_temp", "points": [[30, 30], [85, 100]]}}
     assert svc._target_pct({"mode": "curve", "curve": "Balanced", "sensor": ""}, curves) == 30
     assert svc._target_pct({"mode": "curve", "curve": "Balanced", "sensor": "gpu_temp"}, curves) == 100
+
+
+def test_aio_reporting_no_fans_flags_rpm_sync():
+    from lconnect.devices.wireless import parse_record
+    d = parse_record(H2S_CL)
+    assert d.rpm_sync_suspected and d.to_dict()["rpm_sync"]
+    rec = bytearray(H2S_CL)
+    rec[19] = 3
+    d = parse_record(bytes(rec))
+    assert d.fan_count == 3 and not d.rpm_sync_suspected

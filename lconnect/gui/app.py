@@ -136,7 +136,9 @@ class OverviewPage(Page):
         w = st.get("wireless", {})
         for d in st.get("devices", []):
             bits = []
-            if d.get("fan_rpm"):
+            if d.get("rpm_sync"):
+                bits.append(f"<span style='color:{warning}'>fans follow the motherboard (MB RPM Sync on)</span>")
+            elif d.get("fan_rpm"):
                 bits.append("fans " + " / ".join(str(r) for r in d["fan_rpm"]) + " RPM")
             if d.get("pump_rpm"):
                 bits.append(f"pump {d['pump_rpm']} RPM")
@@ -197,10 +199,11 @@ class CoolingPage(Page):
         head.addWidget(self.mb_sync)
         gc.layout().removeWidget(gc.title)
         gc.layout().insertLayout(0, head)
-        note = QLabel("MB RPM Sync isn't supported on Linux yet, so LConnect always sets the speed.")
-        note.setObjectName("muted")
-        note.setAlignment(Qt.AlignRight)
-        gc.body.addWidget(note)
+        self.mb_note = QLabel(self.MB_NOTE_OFF)
+        self.mb_note.setObjectName("muted")
+        self.mb_note.setAlignment(Qt.AlignRight)
+        self.mb_note.setWordWrap(True)
+        gc.body.addWidget(self.mb_note)
 
         self.table = QTableWidget(0, len(self.COLUMNS))
         self.table.setHorizontalHeaderLabels(self.COLUMNS)
@@ -384,8 +387,18 @@ class CoolingPage(Page):
         rows = self.table.selectionModel().selectedRows()
         return rows[0].row() if rows else -1
 
+    MB_NOTE_OFF = "MB RPM Sync isn't supported on Linux yet, so LConnect always sets the speed."
+    MB_NOTE_ON = ("MB RPM Sync is on for {names}: those fans follow the motherboard and ignore the speed "
+                  "set here. LConnect can't switch it off yet, so turn it off once in L-Connect 3 on Windows.")
+
     def on_status(self, st: dict) -> None:
         self._values = st.get("values", {})
+        synced = [d.get("display") or d.get("name", "?") for d in st.get("devices", []) if d.get("rpm_sync")]
+        self.mb_sync.setChecked(bool(synced))
+        self.mb_note.setText(self.MB_NOTE_ON.format(names=", ".join(synced)) if synced else self.MB_NOTE_OFF)
+        self.mb_note.setObjectName("warning" if synced else "muted")
+        self.mb_note.style().unpolish(self.mb_note)
+        self.mb_note.style().polish(self.mb_note)
         groups = fg.groups(st)
         keys = [(g["dev_id"], g["part"]) for g in groups]
         self._groups = groups

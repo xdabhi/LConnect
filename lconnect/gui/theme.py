@@ -113,6 +113,7 @@ QLabel#tileValue {{ font-size: 30px; font-weight: 700; color: {text_strong}; }}
 QLabel#tileUnit {{ color: {accent}; font-size: 14px; padding-bottom: 5px; }}
 QLabel#h1 {{ font-size: 22px; font-weight: 700; color: {text_strong}; }}
 QLabel#muted {{ color: {muted}; }}
+QLabel#warning {{ color: {warning}; }}
 QLabel#banner {{ background: {banner_bg}; border: 1px solid {banner_border}; border-radius: 8px; padding: 10px; color: {banner_text}; }}
 QLabel:disabled, QCheckBox:disabled {{ color: {disabled}; }}
 QPushButton {{ background: {button}; border: 1px solid {border_strong}; border-radius: 8px; padding: 7px 14px; }}
