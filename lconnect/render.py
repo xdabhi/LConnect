@@ -158,8 +158,9 @@ def render_dashboard(size: tuple[int, int], spec: dict, values: dict[str, float 
         background = Image.new("RGB", size, parse_color(spec.get("background") or "#05070c"))
     else:
         dim = float(spec.get("bg_dim") or 0)
-    overlay, _ = layout.render_overlay(size, spec, values, now)
-    return layout.compose(background, overlay, dim)
+    ground = layout.dimmed(background, dim)
+    overlay, _ = layout.render_overlay(size, spec, values, now, ground)
+    return layout.compose(ground, overlay)
 
 
 def render_clock(size: tuple[int, int], spec: dict) -> Image.Image:
@@ -249,12 +250,17 @@ class DashboardSource(Source):
         self.clock = layout.has_clock(spec, size)
         self._key = None
         self._overlay: Image.Image | None = None
+        # what automatic track colours are matched against: the picture, or the
+        # first frame of a GIF or video (so the colours don't flicker with it)
+        self.ground: Image.Image | None = None
+        if self.kind == "image":
+            self.ground = layout.dimmed(self.bg.img, self.dim)
 
     def overlay(self, values, now=None) -> Image.Image:
         now = now or _dt.datetime.now()
         key = layout.overlay_key(self.spec, self.size, values, now)
         if key != self._key or self._overlay is None:
-            self._overlay, _ = layout.render_overlay(self.size, self.spec, values, now)
+            self._overlay, _ = layout.render_overlay(self.size, self.spec, values, now, self.ground)
             self._key = key
         return self._overlay
 
@@ -266,6 +272,9 @@ class DashboardSource(Source):
             bg, delay = self.bg.next(values)
             if self.kind == "image":
                 delay = idle
+            if self.ground is None:
+                self.ground = layout.dimmed(bg, self.dim)
+                self._overlay = None
         return layout.compose(bg, self.overlay(values), self.dim), min(delay, 1.0)
 
     def close(self) -> None:

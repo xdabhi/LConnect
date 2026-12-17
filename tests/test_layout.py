@@ -256,3 +256,41 @@ def test_smooth_shapes_partly_off_screen():
     img, boxes = layout.render_overlay((240, 240), spec, {"cpu_temp": 70, "cpu_load": 40})
     assert img.size == (240, 240)
     assert img.getchannel("A").getbbox() is not None
+
+
+def test_auto_track_follows_background():
+    red = parse_color("#b3261e")
+    dark = track_color(red)
+    assert dark == track_color(red, (5, 7, 12))            # dark ground: the classic mix
+    light = track_color(red, (235, 232, 225))
+    assert layout.luma(light) > layout.luma(dark) + 80     # light ground: a light tint
+    assert layout.luma(light) < layout.luma((235, 232, 225))  # still visible on it
+
+    spec = {"accent": "#b3261e", "modules": [
+        {"type": "bar", "metric": "cpu_load", "x": 0.1, "y": 0.5, "anchor": "lm", "width": 0.8, "size": 0.06,
+         "show_label": False, "show_unit": False}]}
+    paper = Image.new("RGB", (240, 240), (235, 232, 225))
+    on_paper, _ = layout.render_overlay((240, 240), spec, {"cpu_load": 0}, ground=paper)
+    on_dark, _ = layout.render_overlay((240, 240), spec, {"cpu_load": 0})
+    x0, y0, x1, y1 = on_dark.getchannel("A").getbbox()
+    mid = ((x0 + x1) // 2, y1 - 4)  # inside the bar, under the number
+    assert layout.luma(on_paper.getpixel(mid)) > layout.luma(on_dark.getpixel(mid)) + 80
+
+    spec["modules"][0]["track"] = "#112233"               # a chosen track colour wins
+    fixed, _ = layout.render_overlay((240, 240), spec, {"cpu_load": 0}, ground=paper)
+    assert fixed.getpixel(mid)[:3] == (0x11, 0x22, 0x33)
+
+
+def test_dashboard_source_matches_track_to_picture(tmp_path):
+    p = tmp_path / "paper.png"
+    Image.new("RGB", (64, 64), (235, 232, 225)).save(p)
+    spec = {"mode": "sensors", "accent": "#b3261e", "bg_path": str(p), "modules": [
+        {"type": "bar", "metric": "cpu_load", "x": 0.1, "y": 0.5, "anchor": "lm", "width": 0.8, "size": 0.06,
+         "show_label": False, "show_unit": False}]}
+    src = render.make_source(spec, (240, 240))
+    img, _ = src.next({"cpu_load": 0})
+    src.close()
+    ov, _ = layout.render_overlay((240, 240), spec, {"cpu_load": 0})
+    x0, y0, x1, y1 = ov.getchannel("A").getbbox()
+    px = img.getpixel(((x0 + x1) // 2, y1 - 4))
+    assert 140 < layout.luma(px) < 225  # a light tint, not the dark maroon or the bare paper

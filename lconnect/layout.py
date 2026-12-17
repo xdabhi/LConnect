@@ -77,7 +77,7 @@ MODULE_DEFAULTS: dict = {
     "label_color": "#aab4c3",
     "unit_color": None,     # None = accent on gauges, else the number colour
     "accent": None,         # None = the screen's accent colour
-    "track": None,          # None = derived from the accent
+    "track": None,          # None = automatic: from the accent and the background behind it
     "bold": True,
     "italic": False,
     "font": "",             # font family key ("" = the layout's font, see render.FONT_FAMILIES)
@@ -194,20 +194,60 @@ def gauge_fraction(metric: str, value: float | None) -> float:
     return 0.0
 
 
-def track_color(accent) -> tuple[int, int, int]:
-    return tuple(int(c * 0.25 + b * 0.75) for c, b in zip(accent, (40, 44, 52)))
+# A background whose average brightness (0-255) behind a module is above this
+# counts as light, and the automatic track colour turns light to match.
+LIGHT_GROUND = 140
+
+
+def luma(rgb) -> float:
+    r, g, b = rgb[:3]
+    return 0.299 * r + 0.587 * g + 0.114 * b
+
+
+def track_color(accent, ground=None) -> tuple[int, int, int]:
+    """The unfilled part of rings and bars, and the default divider colour.
+
+    A quarter of the accent mixed into a dark grey, or, when ``ground`` (the
+    average colour behind the module) is light, into a slightly darker shade
+    of that colour, so the track reads as a soft tint of a light background
+    instead of a dark blotch on it."""
+    if ground is not None and luma(ground) > LIGHT_GROUND:
+        base = tuple(int(c * 0.8) for c in ground[:3])
+    else:
+        base = (40, 44, 52)
+    return tuple(int(c * 0.25 + b * 0.75) for c, b in zip(accent, base))
 
 
 # ---------------------------------------------------------------------------
 # module drawing.  Each _draw_* returns (width, height, ops) where ops are
 # callables taking (draw, ox, oy) so the box is known before anything is drawn.
 class _Ctx:
-    def __init__(self, size, spec, values, now) -> None:
+    def __init__(self, size, spec, values, now, ground=None) -> None:
         self.w, self.h = size
         self.values = values
         self.now = now
         self.accent = _color(spec.get("accent"), "#00d1ff")
         self.font = str(spec.get("font") or "")
+        # what the modules sit on: the (dimmed) background picture, else its colour
+        self.ground = ground if ground is not None and ground.size == tuple(size) else None
+        self.ground_color = _color(spec.get("background"), "#05070c")
+
+    def ground_at(self, box) -> tuple[int, int, int]:
+        """Average colour of the background under ``box`` (x0, y0, x1, y1)."""
+        if self.ground is None:
+            return self.ground_color
+        x0, y0 = max(0, int(box[0])), max(0, int(box[1]))
+        x1, y1 = min(self.w, int(math.ceil(box[2]))), min(self.h, int(math.ceil(box[3])))
+        if x1 <= x0 or y1 <= y0:
+            return self.ground_color
+        return self.ground.crop((x0, y0, x1, y1)).convert("RGB").resize((1, 1), Image.BOX).getpixel((0, 0))
+
+
+def _track(m, ctx, accent, box):
+    """The module's own track colour, or the automatic one for what's behind box."""
+    if m["track"]:
+        return _color(m["track"], track_color(accent))
+    return track_color(accent, ctx.ground_at(box))
 
 
 # Rings, bar ends and clock hands are drawn on a canvas this many times larger
@@ -285,6 +325,8 @@ def _draw_gauge(m, ctx):
     ops = []
 
     def ring(d, ox, oy):
+        track = _track(m, ctx, accent, (ox, oy, ox + D, oy + D))
+
         def paint(dd, s, x0, y0):
             box = ((ox - x0) * s, (oy - y0) * s, (ox - x0 + D) * s - 1, (oy - y0 + D) * s - 1)
             if m["shadow"]:
@@ -385,6 +427,8 @@ def _draw_bar(m, ctx):
     y0 = lh + gap
 
     def bar(d, ox, oy):
+        track = _track(m, ctx, accent, (ox, oy + y0, ox + W, oy + y0 + thick))
+
         def paint(dd, s, px, py):
             def rect(a, b, c, e):  # overlay pixels a..c, b..e (inclusive) on the big canvas
                 return ((a - px) * s, (b - py) * s, (c - px + 1) * s - 1, (e - py + 1) * s - 1)
@@ -455,10 +499,11 @@ def _draw_text(m, ctx):
 def _draw_line(m, ctx):
     length = max(1, int(round(m["size"] * ctx.h)))
     thick = max(1, int(round(ctx.h * 0.00625)))
-    col = _color(m["accent"], track_color(ctx.accent))  # accent unset: the dim track colour
     w, h = (thick, length) if m["style"] == "v" else (length, thick)
 
     def op(d, ox, oy):
+        # accent unset: the automatic track colour for what's behind the line
+        col = _color(m["accent"], track_color(ctx.accent, ctx.ground_at((ox, oy, ox + w, oy + h))))
         d.rectangle((ox, oy, ox + w - 1, oy + h - 1), fill=col)
     return w, h, [op]
 
@@ -577,10 +622,14 @@ def modules_for(size: tuple[int, int], spec: dict) -> list[dict]:
     return [normalize_module(m) for m in mods]
 
 
-def render_overlay(size: tuple[int, int], spec: dict, values: dict, now: _dt.datetime | None = None
-                   ) -> tuple[Image.Image, list[tuple[int, int, int, int]]]:
-    """Draw every module on a transparent canvas.  Returns the canvas and each module's box."""
-    ctx = _Ctx(size, spec, values or {}, now or _dt.datetime.now())
+def render_overlay(size: tuple[int, int], spec: dict, values: dict, now: _dt.datetime | None = None,
+                   ground: Image.Image | None = None) -> tuple[Image.Image, list[tuple[int, int, int, int]]]:
+    """Draw every module on a transparent canvas.  Returns the canvas and each module's box.
+
+    ``ground`` is the background the canvas will be laid over (already dimmed,
+    see dimmed()); automatic track colours follow its brightness under each
+    module.  Without it they follow the spec's solid background colour."""
+    ctx = _Ctx(size, spec, values or {}, now or _dt.datetime.now(), ground)
     img = Image.new("RGBA", size, (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
     boxes = []
@@ -598,12 +647,17 @@ def render_overlay(size: tuple[int, int], spec: dict, values: dict, now: _dt.dat
     return img, boxes
 
 
-def compose(background: Image.Image, overlay: Image.Image, dim: float = 0.0) -> Image.Image:
+def dimmed(background: Image.Image, dim: float = 0.0) -> Image.Image:
+    """The background as it shows on the screen: darkened by ``dim`` percent."""
     bg = background.convert("RGB")
     if dim > 0:
         k = max(0.0, min(1.0, 1 - dim / 100))
         bg = bg.point(lambda c: int(c * k))
-    out = bg.convert("RGBA")
+    return bg
+
+
+def compose(background: Image.Image, overlay: Image.Image, dim: float = 0.0) -> Image.Image:
+    out = dimmed(background, dim).convert("RGBA")
     out.alpha_composite(overlay)
     return out.convert("RGB")
 

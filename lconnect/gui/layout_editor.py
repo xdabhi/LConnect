@@ -384,6 +384,14 @@ class LayoutEditor(QWidget):
             cols.addWidget(QLabel(lab))
             cols.addWidget(w)
         cols.addStretch()
+        trk = QHBoxLayout()
+        self.w_track = ColorButton("#283038")
+        self.w_track.setToolTip("Colour of the unfilled part of the ring or bar")
+        self.w_track_auto = QCheckBox("Automatic (follows the background)")
+        trk.addWidget(self.w_track)
+        trk.addWidget(self.w_track_auto)
+        trk.addStretch()
+        self.w_track_row = trk
         outl = QHBoxLayout()
         self.w_shadow = QCheckBox("Dark outline for busy backgrounds")
         self.w_shadow_color = ColorButton("#000000")
@@ -411,6 +419,7 @@ class LayoutEditor(QWidget):
         f.addRow("Show", checks)
         f.addRow("Colours", cols)
         f.addRow("", self.w_accent_auto)
+        f.addRow("Track", trk)
         f.addRow("Outline", outl)
         self.w_warn_row = warn
         f.addRow("Warn above", warn)
@@ -455,6 +464,8 @@ class LayoutEditor(QWidget):
             w.changed.connect(lambda c, key=key: self._set(key, c))
         self.w_accent.changed.connect(lambda c: (self.w_accent_auto.setChecked(False), self._set("accent", c)))
         self.w_accent_auto.toggled.connect(lambda on: self._set("accent", None if on else self.w_accent.color))
+        self.w_track.changed.connect(lambda c: (self.w_track_auto.setChecked(False), self._set("track", c)))
+        self.w_track_auto.toggled.connect(self._track_auto_toggled)
         self.w_warn.valueChanged.connect(lambda v: self._set("warn_above", None if v < 0 else v))
         self.w_ring.valueChanged.connect(self._ring_changed)
         self.w_font.currentIndexChanged.connect(lambda: self._set("font", self.w_font.currentData() or ""))
@@ -551,11 +562,13 @@ class LayoutEditor(QWidget):
             return
         spec = dict(self.spec_fn())
         bg = self._background_frame(spec)
-        overlay, boxes = layout.render_overlay(self.lcd, spec, self.values)
         if bg is None:
-            img = layout.compose(Image.new("RGB", self.lcd, parse_color(spec.get("background") or "#05070c")), overlay)
+            ground = Image.new("RGB", self.lcd, parse_color(spec.get("background") or "#05070c"))
         else:
-            img = layout.compose(bg, overlay, float(spec.get("bg_dim") or 0))
+            ground = layout.dimmed(bg, float(spec.get("bg_dim") or 0))
+        overlay, boxes = layout.render_overlay(self.lcd, spec, self.values, ground=ground)
+        self._ground, self._boxes = ground, boxes
+        img = layout.compose(ground, overlay)
         shown = layout.modules_for(self.lcd, spec)
         self.canvas.set_frame(img, boxes, shown, self.lcd)
         row = self.list.currentRow()
@@ -661,6 +674,29 @@ class LayoutEditor(QWidget):
             self.mods[i], self.mods[j] = self.mods[j], self.mods[i]
             self._emit()
             self.list.setCurrentRow(j)
+
+    def _auto_track_hex(self, i: int, m: dict) -> str:
+        """The colour the automatic track has right now, to show on the swatch."""
+        accent = layout._color(m["accent"], layout._color(self.spec_fn().get("accent"), "#00d1ff"))
+        ground = getattr(self, "_ground", None)
+        boxes = getattr(self, "_boxes", None) or []
+        under = None
+        if ground is not None and 0 <= i < len(boxes) and boxes[i][2] > boxes[i][0]:
+            x0, y0, x1, y1 = boxes[i]
+            box = (max(0, x0), max(0, y0), min(ground.width, x1), min(ground.height, y1))
+            if box[2] > box[0] and box[3] > box[1]:
+                under = ground.crop(box).resize((1, 1), Image.BOX).getpixel((0, 0))
+        r, g, b = layout.track_color(accent, under)
+        return f"#{r:02x}{g:02x}{b:02x}"
+
+    def _track_auto_toggled(self, on: bool) -> None:
+        if self._loading:
+            return
+        self._set("track", None if on else self.w_track.color)
+        if on:
+            i = self.list.currentRow()
+            if 0 <= i < len(self.mods or []):
+                self.w_track.set_color(self._auto_track_hex(i, layout.normalize_module(self.mods[i])))
 
     def _preset(self, key: str) -> None:
         self.mods = layout.preset_modules(key)
@@ -771,6 +807,8 @@ class LayoutEditor(QWidget):
             screen_accent = self.spec_fn().get("accent") or "#00d1ff"
             self.w_accent.set_color(m["accent"] or screen_accent)
             self.w_accent_auto.setChecked(m["accent"] is None)
+            self.w_track.set_color(m["track"] or self._auto_track_hex(i, m))
+            self.w_track_auto.setChecked(not m["track"])
             self.w_shadow_color.set_color(m["shadow_color"])
             self.w_warn.setValue(-1 if m["warn_above"] is None else int(m["warn_above"]))
             self.w_warn_color.set_color(m["warn_color"])
@@ -797,5 +835,6 @@ class LayoutEditor(QWidget):
         self.w_italic.setEnabled(texty)
         self.props_form.setRowVisible(self.w_font, texty)
         self.w_ring.setVisible(t == "gauge")
+        self.props_form.setRowVisible(self.w_track_row, t in ("gauge", "bar"))
         self.ring_label.setVisible(t == "gauge")
         self.w_shadow.setEnabled(t != "line")
