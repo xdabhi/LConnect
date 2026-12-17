@@ -1,0 +1,343 @@
+//! RGB effects rendered on the host.
+//!
+//! An effect spec is a JSON object:
+//! `{"effect": "rainbow_wave", "colors": ["#ff0000"], "speed": 50, "brightness": 80, "direction": "cw"}`.
+//! `frame(spec, t, zones)` returns one frame for a device whose LEDs are split into
+//! zones. Wireless fans get a whole looping animation uploaded once (`loop_frames`);
+//! everything else is streamed by calling `frame` repeatedly.
+
+use crate::config::Get;
+use crate::devices::wireless::Rgb;
+use serde_json::Value;
+use std::f64::consts::PI;
+
+pub const EFFECTS: &[(&str, &str)] = &[
+    ("off", "Off"),
+    ("static", "Static"),
+    ("breathing", "Breathing"),
+    ("color_cycle", "Color cycle"),
+    ("rainbow", "Rainbow"),
+    ("rainbow_wave", "Rainbow wave"),
+    ("spin", "Spin"),
+    ("meteor", "Meteor"),
+    ("wave", "Color wave"),
+    ("twinkle", "Twinkle"),
+    ("gradient", "Gradient"),
+];
+
+pub fn is_animated(effect: &str) -> bool {
+    EFFECTS.iter().any(|e| e.0 == effect) && !matches!(effect, "off" | "static" | "gradient")
+}
+
+pub fn parse_color(v: &Value) -> Option<Rgb> {
+    match v {
+        Value::Array(a) if a.len() >= 3 => Some((crate::config::num(&a[0])? as u8, crate::config::num(&a[1])? as u8, crate::config::num(&a[2])? as u8)),
+        Value::String(s) => parse_hex(s),
+        _ => None,
+    }
+}
+
+pub fn parse_hex(text: &str) -> Option<Rgb> {
+    let t = text.trim().trim_start_matches('#');
+    let t: String = if t.len() == 3 { t.chars().flat_map(|c| [c, c]).collect() } else { t.to_string() };
+    let p = |i: usize| t.get(i..i + 2).and_then(|s| u8::from_str_radix(s, 16).ok());
+    Some((p(0)?, p(2)?, p(4)?))
+}
+
+pub fn to_hex(c: Rgb) -> String {
+    format!("#{:02x}{:02x}{:02x}", c.0, c.1, c.2)
+}
+
+/// speed 1..100 -> period 10 s .. 0.75 s (log scale).
+pub fn period_seconds(speed: f64) -> f64 {
+    let s = speed.trunc().clamp(1.0, 100.0) / 100.0;
+    10.0 * 0.075f64.powf(s)
+}
+
+/// colorsys.hsv_to_rgb
+pub fn hsv(h: f64, s: f64, v: f64) -> Rgb {
+    let h = h.rem_euclid(1.0);
+    let (r, g, b) = if s == 0.0 {
+        (v, v, v)
+    } else {
+        let i = (h * 6.0).floor();
+        let f = h * 6.0 - i;
+        let p = v * (1.0 - s);
+        let q = v * (1.0 - s * f);
+        let t = v * (1.0 - s * (1.0 - f));
+        match (i as i64).rem_euclid(6) {
+            0 => (v, t, p),
+            1 => (q, v, p),
+            2 => (p, v, t),
+            3 => (p, q, v),
+            4 => (t, p, v),
+            _ => (v, p, q),
+        }
+    };
+    ((r * 255.0) as u8, (g * 255.0) as u8, (b * 255.0) as u8)
+}
+
+fn mix(a: Rgb, b: Rgb, f: f64) -> Rgb {
+    let m = |x: u8, y: u8| (x as f64 + (y as f64 - x as f64) * f) as u8;
+    (m(a.0, b.0), m(a.1, b.1), m(a.2, b.2))
+}
+
+pub fn scale(c: Rgb, f: f64) -> Rgb {
+    let f = f.clamp(0.0, 1.0);
+    ((c.0 as f64 * f) as u8, (c.1 as f64 * f) as u8, (c.2 as f64 * f) as u8)
+}
+
+pub fn palette(spec: &Value) -> Vec<Rgb> {
+    let cols: Vec<Rgb> = spec.get("colors").and_then(|c| c.as_array()).map(|a| a.iter().filter_map(parse_color).collect()).unwrap_or_default();
+    if cols.is_empty() {
+        vec![(255, 0, 0)]
+    } else {
+        cols
+    }
+}
+
+/// Smoothly walk through a palette, x in [0,1).
+fn pick(cols: &[Rgb], x: f64) -> Rgb {
+    let n = cols.len();
+    if n == 1 {
+        return cols[0];
+    }
+    let pos = x.rem_euclid(1.0) * n as f64;
+    let i = pos as usize;
+    mix(cols[i % n], cols[(i + 1) % n], pos - i as f64)
+}
+
+// --- Python's random.Random, so twinkle looks the same as in the Python version ----
+struct Mt {
+    mt: [u32; 624],
+    idx: usize,
+}
+
+impl Mt {
+    fn init_genrand(s: u32) -> Self {
+        let mut mt = [0u32; 624];
+        mt[0] = s;
+        for i in 1..624 {
+            mt[i] = 1812433253u32.wrapping_mul(mt[i - 1] ^ (mt[i - 1] >> 30)).wrapping_add(i as u32);
+        }
+        Mt { mt, idx: 624 }
+    }
+
+    /// random.Random(seed) for a non-negative integer seed below 2^32.
+    fn python_seed(seed: u32) -> Self {
+        let key = [seed];
+        let mut m = Self::init_genrand(19650218);
+        let (mut i, mut j) = (1usize, 0usize);
+        let n = 624;
+        for _ in 0..n.max(key.len()) {
+            m.mt[i] = (m.mt[i] ^ (m.mt[i - 1] ^ (m.mt[i - 1] >> 30)).wrapping_mul(1664525)).wrapping_add(key[j]).wrapping_add(j as u32);
+            i += 1;
+            j += 1;
+            if i >= n {
+                m.mt[0] = m.mt[n - 1];
+                i = 1;
+            }
+            if j >= key.len() {
+                j = 0;
+            }
+        }
+        for _ in 0..n - 1 {
+            m.mt[i] = (m.mt[i] ^ (m.mt[i - 1] ^ (m.mt[i - 1] >> 30)).wrapping_mul(1566083941)).wrapping_sub(i as u32);
+            i += 1;
+            if i >= n {
+                m.mt[0] = m.mt[n - 1];
+                i = 1;
+            }
+        }
+        m.mt[0] = 0x8000_0000;
+        m
+    }
+
+    fn next_u32(&mut self) -> u32 {
+        if self.idx >= 624 {
+            for k in 0..624 {
+                let y = (self.mt[k] & 0x8000_0000) | (self.mt[(k + 1) % 624] & 0x7fff_ffff);
+                let mut v = self.mt[(k + 397) % 624] ^ (y >> 1);
+                if y & 1 != 0 {
+                    v ^= 0x9908_b0df;
+                }
+                self.mt[k] = v;
+            }
+            self.idx = 0;
+        }
+        let mut y = self.mt[self.idx];
+        self.idx += 1;
+        y ^= y >> 11;
+        y ^= (y << 7) & 0x9d2c_5680;
+        y ^= (y << 15) & 0xefc6_0000;
+        y ^ (y >> 18)
+    }
+
+    fn random(&mut self) -> f64 {
+        let a = (self.next_u32() >> 5) as f64;
+        let b = (self.next_u32() >> 6) as f64;
+        (a * 67108864.0 + b) / 9007199254740992.0
+    }
+
+    fn randbelow(&mut self, n: usize) -> usize {
+        if n == 0 {
+            return 0;
+        }
+        let k = usize::BITS - n.leading_zeros();
+        loop {
+            let r = (self.next_u32() >> (32 - k)) as usize;
+            if r < n {
+                return r;
+            }
+        }
+    }
+}
+
+pub fn frame(spec: &Value, t: f64, zones: &[usize]) -> Vec<Rgb> {
+    let effect = spec.s("effect").unwrap_or("static");
+    let cols = palette(spec);
+    let bright = spec.f("brightness").unwrap_or(100.0).trunc().clamp(0.0, 100.0) / 100.0;
+    let period = period_seconds(spec.f("speed").unwrap_or(50.0));
+    let mut phase = (t / period).rem_euclid(1.0);
+    if spec.s("direction").unwrap_or("cw") == "ccw" {
+        phase = -phase;
+    }
+    let total: usize = zones.iter().sum();
+    if effect == "off" || total == 0 {
+        return vec![(0, 0, 0); total];
+    }
+    let totf = total.max(1) as f64;
+    let mut out: Vec<Rgb> = match effect {
+        "static" => vec![cols[0]; total],
+        "gradient" => {
+            let mut c = cols.clone();
+            if c.len() > 1 {
+                c.push(cols[0]);
+            }
+            (0..total).map(|i| pick(&c, i as f64 / totf)).collect()
+        }
+        "breathing" => {
+            let level = 0.5 - 0.5 * (2.0 * PI * phase).cos();
+            let color = if cols.len() > 1 { pick(&cols, (t / period).floor() / cols.len() as f64) } else { cols[0] };
+            vec![scale(color, 0.03 + 0.97 * level); total]
+        }
+        "color_cycle" => {
+            let c = if cols.len() > 1 { cols.clone() } else { vec![cols[0], (0, 0, 0)] };
+            vec![pick(&c, phase); total]
+        }
+        "rainbow" => vec![hsv(phase, 1.0, 1.0); total],
+        "rainbow_wave" => (0..total).map(|i| hsv(phase + i as f64 / totf, 1.0, 1.0)).collect(),
+        "wave" => {
+            let mut c = cols.clone();
+            if c.len() == 1 {
+                c.push((0, 0, 0));
+            }
+            (0..total).map(|i| pick(&c, phase + i as f64 / totf)).collect()
+        }
+        "spin" | "meteor" => {
+            let tail = if effect == "spin" { 0.35 } else { 0.6 };
+            let mut out = Vec::with_capacity(total);
+            for (zi, &n) in zones.iter().enumerate() {
+                let color = cols[zi % cols.len()];
+                for i in 0..n {
+                    let d = (phase - i as f64 / n as f64).rem_euclid(1.0);
+                    let mut f = (1.0 - d / tail).max(0.0);
+                    if effect == "meteor" {
+                        f *= f;
+                    }
+                    out.push(scale(color, f));
+                }
+            }
+            out
+        }
+        "twinkle" => (0..total)
+            .map(|i| {
+                let mut rnd = Mt::python_seed((i * 7919) as u32);
+                let offset = rnd.random();
+                let color = cols[rnd.randbelow(cols.len())];
+                let x = (phase * 2.0 + offset).rem_euclid(1.0);
+                let f = if x < 1.0 / 3.0 { (PI * x * 3.0).sin().max(0.0) } else { 0.0 };
+                scale(color, f)
+            })
+            .collect(),
+        _ => vec![cols[0]; total],
+    };
+    if bright < 1.0 {
+        for c in out.iter_mut() {
+            *c = scale(*c, bright);
+        }
+    }
+    out
+}
+
+/// One seamless period as (frames, interval_ms) for hardware playback.
+pub fn loop_frames(spec: &Value, zones: &[usize], max_frames: usize) -> (Vec<Vec<Rgb>>, i64) {
+    let effect = spec.s("effect").unwrap_or("static");
+    if !is_animated(effect) {
+        return (vec![frame(spec, 0.0, zones)], 1000);
+    }
+    let mut period = period_seconds(spec.f("speed").unwrap_or(50.0));
+    let pal = palette(spec);
+    if effect == "breathing" && pal.len() > 1 {
+        period *= pal.len() as f64;
+    }
+    let n = ((period / 0.04) as usize).clamp(8, max_frames.max(8));
+    let interval = ((period * 1000.0 / n as f64) as i64).max(10);
+    let frames = (0..n).map(|k| frame(spec, k as f64 * period / n as f64, zones)).collect();
+    (frames, interval)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn python_random_matches() {
+        let mut r = Mt::python_seed(7919);
+        assert_eq!(r.random(), 0.6392620987771694);
+        assert_eq!(r.randbelow(3), 0);
+        let mut r = Mt::python_seed(0);
+        assert_eq!(r.random(), 0.8444218515250481);
+        let mut r = Mt::python_seed(7919 * 300);
+        assert_eq!(r.random(), 0.4008561431484188);
+        assert_eq!(r.randbelow(5), 3);
+    }
+
+    #[test]
+    fn shapes() {
+        for (name, _) in EFFECTS {
+            let spec = json!({"effect": name, "colors": ["#ff0000", "#00ff00"], "speed": 50, "brightness": 50});
+            assert_eq!(frame(&spec, 1.23, &[24, 24]).len(), 48);
+            let (frames, interval) = loop_frames(&spec, &[24, 24], 90);
+            assert!(!frames.is_empty() && interval >= 10);
+        }
+        assert_eq!(hsv(0.0, 1.0, 1.0), (255, 0, 0));
+        assert_eq!(period_seconds(100.0), 0.75);
+    }
+}
+
+#[cfg(test)]
+mod golden {
+    use super::*;
+
+    /// Frames generated by the Python effects module (tests/data/effects.json).
+    #[test]
+    fn matches_python() {
+        let data: Value = serde_json::from_str(include_str!("../tests/data/effects.json")).unwrap();
+        let rgb = |v: &Value| -> Vec<Rgb> { v.as_array().unwrap().iter().map(|p| (p[0].as_u64().unwrap() as u8, p[1].as_u64().unwrap() as u8, p[2].as_u64().unwrap() as u8)).collect() };
+        for case in data.as_array().unwrap() {
+            if let Some(spec) = case.get("loop") {
+                let (frames, interval) = loop_frames(spec, &[24, 24], 90);
+                assert_eq!(frames.len() as u64, case["n"].as_u64().unwrap(), "{spec}");
+                assert_eq!(interval, case["interval"].as_i64().unwrap(), "{spec}");
+                assert_eq!(frames[0], rgb(&case["first"]), "{spec}");
+                assert_eq!(*frames.last().unwrap(), rgb(&case["last"]), "{spec}");
+                continue;
+            }
+            let zones: Vec<usize> = case["zones"].as_array().unwrap().iter().map(|z| z.as_u64().unwrap() as usize).collect();
+            let got = frame(&case["spec"], case["t"].as_f64().unwrap(), &zones);
+            assert_eq!(got, rgb(&case["frame"]), "{} t={}", case["spec"], case["t"]);
+        }
+    }
+}

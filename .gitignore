@@ -7,3 +7,4 @@ result
 result-*
 .venv/
 .pytest_cache/
+rust/target/

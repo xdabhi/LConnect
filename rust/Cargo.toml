@@ -1,0 +1,45 @@
+[package]
+name = "lconnect"
+version = "0.2.0"
+edition = "2021"
+description = "Lian Li L-Connect 3 replacement for Linux (wireless fans, HydroShift II LCD, 8.8\" screen, OpenRGB)"
+license = "MIT"
+repository = "https://github.com/xdabhi/LConnect"
+
+[features]
+default = ["gui"]
+gui = ["dep:eframe", "dep:egui", "dep:rfd"]
+
+[dependencies]
+rusb = "0.9"
+des = "0.8"
+cbc = { version = "0.1", features = ["alloc", "block-padding"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "bmp", "webp"] }
+tiny-skia = "0.11"
+ab_glyph = "0.2"
+chrono = "0.4"
+clap = { version = "4", features = ["derive"] }
+log = "0.4"
+env_logger = { version = "0.11", default-features = false, features = ["auto-color", "humantime"] }
+libc = "0.2"
+signal-hook = "0.3"
+anyhow = "1"
+parking_lot = "0.12"
+eframe = { version = "0.31", optional = true, default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
+egui = { version = "0.31", optional = true }
+rfd = { version = "0.15", optional = true, default-features = false, features = ["xdg-portal", "tokio"] }
+
+[[bin]]
+name = "lconnect"
+path = "src/bin/lconnect.rs"
+
+[[bin]]
+name = "lconnect-gui"
+path = "src/bin/lconnect-gui.rs"
+required-features = ["gui"]
+
+[profile.release]
+lto = "thin"
+codegen-units = 4

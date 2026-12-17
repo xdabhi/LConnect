@@ -12,12 +12,16 @@
       packages = forAll (pkgs: rec {
         lconnect = pkgs.callPackage ./nix/package.nix { };
         lconnect-headless = pkgs.callPackage ./nix/package.nix { withGui = false; };
+        # Rust port: daemon and CLI so far, no GUI yet. Use it with
+        # services.lconnect.package = lconnect.packages.${system}.lconnect-rs;
+        lconnect-rs = pkgs.callPackage ./nix/rust-package.nix { };
         default = lconnect;
       });
 
       apps = forAll (pkgs: {
         default = { type = "app"; program = "${self.packages.${pkgs.stdenv.hostPlatform.system}.default}/bin/lconnect-gui"; };
         cli = { type = "app"; program = "${self.packages.${pkgs.stdenv.hostPlatform.system}.default}/bin/lconnect"; };
+        rs = { type = "app"; program = "${self.packages.${pkgs.stdenv.hostPlatform.system}.lconnect-rs}/bin/lconnect"; };
       });
 
       overlays.default = final: _prev: {
@@ -32,6 +36,7 @@
           packages = [
             (pkgs.python3.withPackages (ps: with ps; [ pyusb pycryptodome pillow psutil openrgb-python pyside6 pytest ]))
             pkgs.ffmpeg-headless
+            pkgs.cargo pkgs.rustc pkgs.clippy pkgs.rustfmt pkgs.pkg-config pkgs.libusb1
           ];
         };
       });
