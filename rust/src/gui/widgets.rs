@@ -99,18 +99,78 @@ pub fn button(ui: &mut Ui, text: &str) -> Response {
 }
 
 /// A colour swatch that opens egui's colour picker. Returns true when the colour changed.
+/// Preset colours shown in every colour picker.
+pub const PICKER_SWATCHES: [&str; 16] = [
+    "#ff0000", "#ff6e00", "#ffc800", "#ffff00", "#00ff00", "#00ff9c", "#00ffff", "#0096ff",
+    "#0028ff", "#7800ff", "#d600ff", "#ff00a0", "#ffffff", "#ffd8a8", "#808080", "#000000",
+];
+
+/// A colour button whose popup has preset swatches, a hex field and a picker.
+/// Returns true when the colour changed.
 pub fn color_button(ui: &mut Ui, hex: &mut String) -> bool {
-    let mut rgb = effects::parse_hex(hex).map(|(r, g, b)| [r, g, b]).unwrap_or([255, 255, 255]);
-    let old = rgb;
-    ui.scope(|ui| {
-        ui.spacing_mut().interact_size = vec2(36.0, 26.0);
-        ui.color_edit_button_srgb(&mut rgb);
+    let current = effects::parse_hex(hex).map(|(r, g, b)| Color32::from_rgb(r, g, b)).unwrap_or(Color32::WHITE);
+    let (rect, resp) = ui.allocate_exact_size(vec2(36.0, 26.0), Sense::click());
+    let border = if resp.hovered() { ui.visuals().selection.bg_fill } else { ui.visuals().widgets.inactive.bg_stroke.color };
+    ui.painter().rect(rect, CornerRadius::same(4), current, Stroke::new(1.0_f32, border), egui::StrokeKind::Inside);
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let popup_id = resp.id.with("colour_popup");
+    let text_id = resp.id.with("colour_hex");
+    if resp.clicked() {
+        ui.memory_mut(|m| m.toggle_popup(popup_id));
+        ui.data_mut(|d| d.insert_temp(text_id, to_hex([current.r(), current.g(), current.b()])));
+    }
+    let mut changed = None;
+    egui::popup::popup_below_widget(ui, popup_id, &resp, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
+        ui.set_width(264.0);
+        // preset swatches, two rows of eight
+        egui::Grid::new(popup_id.with("swatches")).spacing(vec2(6.0, 6.0)).show(ui, |ui| {
+            for (n, sw) in PICKER_SWATCHES.iter().enumerate() {
+                let c = parse_hex(sw);
+                let (r, sr) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
+                let selected = c == current;
+                let ring = if selected || sr.hovered() { ui.visuals().selection.bg_fill } else { ui.visuals().widgets.inactive.bg_stroke.color };
+                ui.painter().rect(r, CornerRadius::same(4), c, Stroke::new(if selected { 2.0_f32 } else { 1.0_f32 }, ring), egui::StrokeKind::Inside);
+                if sr.on_hover_text(*sw).clicked() {
+                    changed = Some(c);
+                }
+                if n % 8 == 7 {
+                    ui.end_row();
+                }
+            }
+        });
+        ui.add_space(8.0);
+        // hex field
+        ui.horizontal(|ui| {
+            ui.label("Hex");
+            let mut text = ui.data(|d| d.get_temp::<String>(text_id)).unwrap_or_else(|| to_hex([current.r(), current.g(), current.b()]));
+            let r = ui.add(egui::TextEdit::singleline(&mut text).desired_width(90.0).font(egui::TextStyle::Monospace));
+            if r.changed() {
+                let t = text.trim();
+                let t = if t.starts_with('#') { t.to_string() } else { format!("#{t}") };
+                if t.len() == 7 {
+                    if let Some((rr, gg, bb)) = effects::parse_hex(&t) {
+                        changed = Some(Color32::from_rgb(rr, gg, bb));
+                    }
+                }
+            }
+            if !r.has_focus() && changed.is_none() {
+                text = to_hex([current.r(), current.g(), current.b()]);
+            }
+            ui.data_mut(|d| d.insert_temp(text_id, text));
+        });
+        ui.add_space(8.0);
+        let mut c = changed.unwrap_or(current);
+        if egui::widgets::color_picker::color_picker_color32(ui, &mut c, egui::widgets::color_picker::Alpha::Opaque) && c != current {
+            changed = Some(c);
+            ui.data_mut(|d| d.insert_temp(text_id, to_hex([c.r(), c.g(), c.b()])));
+        }
     });
-    if rgb != old {
-        *hex = to_hex(rgb);
-        true
-    } else {
-        false
+    match changed {
+        Some(c) if c != current => {
+            *hex = to_hex([c.r(), c.g(), c.b()]);
+            true
+        }
+        _ => false,
     }
 }
 
