@@ -549,7 +549,7 @@ impl Lighting {
     }
 
     pub fn ui(&mut self, ui: &mut Ui, sh: &mut Shared, t: &Tokens) {
-        let mut targets: Vec<(String, Vec<usize>, Vec<String>)> = vec![("*".into(), vec![24, 24, 24], vec![])];
+        let mut targets: Vec<(String, Vec<usize>, Vec<String>, bool)> = vec![("*".into(), vec![24, 24, 24], vec![], false)];
         let mut labels = vec!["All devices (global)".to_string()];
         for d in sh.devices() {
             let zones: Vec<usize> = d.get("zones").and_then(|z| z.as_array()).map(|a| a.iter().filter_map(|n| n.as_u64()).map(|n| n as usize).collect()).unwrap_or_default();
@@ -564,15 +564,28 @@ impl Lighting {
                 "openrgb" => "OpenRGB",
                 o => o,
             };
-            let parts: Vec<String> = d.get("parts").and_then(|p| p.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
+            let sent = d.get("parts").and_then(|p| p.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect::<Vec<_>>());
+            // The Python service doesn't send "parts", so work them out from the fan kind.
+            let parts = sent.clone().unwrap_or_else(|| inferred_parts(&d, &zones));
+            let old_service = sent.is_none() && !parts.is_empty();
             labels.push(format!("{}  ·  {kind}", d.s_or("display", "?")));
-            targets.push((d.s_or("id", "").to_string(), zones, parts));
+            targets.push((d.s_or("id", "").to_string(), zones, parts, old_service));
         }
+        // The global effect can set parts too, for every fan that has them.
+        let mut all_parts: Vec<String> = Vec::new();
+        for (key, _) in effects::PARTS {
+            if targets.iter().any(|t| t.2.iter().any(|p| p == key)) {
+                all_parts.push(key.to_string());
+            }
+        }
+        targets[0].3 = targets.iter().any(|t| t.3);
+        targets[0].2 = all_parts;
         self.row = self.row.min(targets.len() - 1);
-        let (dev_id, zones, parts) = targets[self.row].clone();
+        let (dev_id, zones, parts, old_service) = targets[self.row].clone();
         let layout = (!parts.is_empty()).then(|| {
             let pump = parts.iter().any(|p| p == "pump");
-            effects::ClLayout { pump, fans: zones.len().saturating_sub(usize::from(pump)) }
+            let fans = if dev_id == "*" { zones.len() } else { zones.len().saturating_sub(usize::from(pump)) };
+            effects::ClLayout { pump, fans }
         });
         let light = sh.cfg.get("lighting").cloned().unwrap_or(Value::Null);
         if self.loaded.as_ref() != Some(&(dev_id.clone(), sh.config_gen)) {
@@ -614,6 +627,19 @@ impl Lighting {
                                 self.switch_part(&p);
                             }
                         });
+                        if old_service {
+                            w::form_row(ui, t, "", |ui| {
+                                ui.set_max_width(420.0);
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new("Your LConnect service is the Python one, which lights the whole fan. Hub and outer ring take their own effect once the Rust service runs.")
+                                            .small()
+                                            .color(t.muted),
+                                    )
+                                    .wrap(),
+                                );
+                            });
+                        }
                     }
                     let mut editable = true;
                     if !self.part.is_empty() {
@@ -1017,4 +1043,19 @@ impl Settings {
         sh.cfg["sensors"] = json!({"cpu_temp": self.cpu_src, "gpu_temp": self.gpu_src});
         sh.push_config();
     }
+}
+
+/// Parts of a CL-style wireless fan, for a service that doesn't report them.
+fn inferred_parts(d: &Value, zones: &[usize]) -> Vec<String> {
+    let cl = matches!(d.s_or("kind", ""), "cl" | "clv2" | "h2s" | "h2c");
+    if d.s_or("type", "") != "wireless" || !cl || zones.iter().any(|&z| z != 24) {
+        return Vec::new();
+    }
+    let mut parts = Vec::new();
+    if d.b("is_aio") {
+        parts.push("pump".to_string());
+    }
+    parts.push("hub".to_string());
+    parts.push("ring".to_string());
+    parts
 }
