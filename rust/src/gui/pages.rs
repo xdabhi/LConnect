@@ -482,6 +482,12 @@ pub struct Lighting {
     brightness: i64,
     direction: String,
     preview: LedPreview,
+    /// "" = the whole fan, else "hub", "ring" or "pump" (CL fans and HydroShift II).
+    part: String,
+    /// The whole-fan effect while a part is being edited.
+    whole: Value,
+    /// Parts with their own effect.
+    regions: serde_json::Map<String, Value>,
 }
 
 impl Lighting {
@@ -498,12 +504,52 @@ impl Lighting {
         self.direction = spec.s_or("direction", "cw").to_string();
     }
 
-    fn spec(&self) -> Value {
+    /// Load a whole device spec, parts included.
+    fn load_spec(&mut self, spec: &Value) {
+        self.regions = spec.get("regions").and_then(|r| r.as_object()).cloned().unwrap_or_default();
+        self.whole = effects::part_spec(spec, "");
+        self.part.clear();
+        let whole = self.whole.clone();
+        self.show_spec(&whole);
+    }
+
+    /// The fields as they stand.
+    fn fields(&self) -> Value {
         json!({"effect": self.effect, "colors": self.colors, "speed": self.speed, "brightness": self.brightness, "direction": self.direction})
     }
 
+    /// Keep the fields in the slot being edited.
+    fn commit(&mut self) {
+        let cur = self.fields();
+        if self.part.is_empty() {
+            self.whole = cur;
+        } else if self.regions.contains_key(&self.part) {
+            self.regions.insert(self.part.clone(), cur);
+        }
+    }
+
+    fn switch_part(&mut self, part: &str) {
+        self.commit();
+        self.part = part.to_string();
+        let spec = if part.is_empty() { self.whole.clone() } else { self.regions.get(part).cloned().unwrap_or_else(|| self.whole.clone()) };
+        self.show_spec(&spec);
+    }
+
+    /// The device spec: the whole-fan effect plus any parts with their own.
+    fn spec(&self) -> Value {
+        let mut whole = if self.part.is_empty() { self.fields() } else { self.whole.clone() };
+        let mut regions = self.regions.clone();
+        if !self.part.is_empty() && regions.contains_key(&self.part) {
+            regions.insert(self.part.clone(), self.fields());
+        }
+        if !regions.is_empty() {
+            whole["regions"] = Value::Object(regions);
+        }
+        whole
+    }
+
     pub fn ui(&mut self, ui: &mut Ui, sh: &mut Shared, t: &Tokens) {
-        let mut targets: Vec<(String, Vec<usize>)> = vec![("*".into(), vec![24, 24, 24])];
+        let mut targets: Vec<(String, Vec<usize>, Vec<String>)> = vec![("*".into(), vec![24, 24, 24], vec![])];
         let mut labels = vec!["All devices (global)".to_string()];
         for d in sh.devices() {
             let zones: Vec<usize> = d.get("zones").and_then(|z| z.as_array()).map(|a| a.iter().filter_map(|n| n.as_u64()).map(|n| n as usize).collect()).unwrap_or_default();
@@ -518,18 +564,26 @@ impl Lighting {
                 "openrgb" => "OpenRGB",
                 o => o,
             };
+            let parts: Vec<String> = d.get("parts").and_then(|p| p.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
             labels.push(format!("{}  ·  {kind}", d.s_or("display", "?")));
-            targets.push((d.s_or("id", "").to_string(), zones));
+            targets.push((d.s_or("id", "").to_string(), zones, parts));
         }
         self.row = self.row.min(targets.len() - 1);
-        let (dev_id, zones) = targets[self.row].clone();
+        let (dev_id, zones, parts) = targets[self.row].clone();
+        let layout = (!parts.is_empty()).then(|| {
+            let pump = parts.iter().any(|p| p == "pump");
+            effects::ClLayout { pump, fans: zones.len().saturating_sub(usize::from(pump)) }
+        });
         let light = sh.cfg.get("lighting").cloned().unwrap_or(Value::Null);
         if self.loaded.as_ref() != Some(&(dev_id.clone(), sh.config_gen)) {
             let own = light.get(&dev_id).is_some();
             let spec = light.get(&dev_id).filter(|v| config::truthy(Some(v))).or(light.get("*").filter(|v| config::truthy(Some(v)))).cloned().unwrap_or(json!({"effect": "static", "colors": ["#ffffff"]}));
             self.follow = !own && dev_id != "*";
-            self.show_spec(&spec);
+            self.load_spec(&spec);
             self.loaded = Some((dev_id.clone(), sh.config_gen));
+        }
+        if !self.part.is_empty() && !parts.contains(&self.part) {
+            self.switch_part("");
         }
         ui.horizontal_top(|ui| {
             target_list(ui, t, "light_targets", &labels, &mut self.row, 280.0);
@@ -541,37 +595,75 @@ impl Lighting {
                         w::form_row(ui, t, "", |ui| {
                             if ui.checkbox(&mut self.follow, "Use the global effect").changed() && self.follow {
                                 let g = light.get("*").cloned().unwrap_or(json!({}));
-                                self.show_spec(&g);
+                                self.load_spec(&g);
                             }
                         });
                     }
-                    let mut effects: Vec<(String, String)> = w::pairs(effects::EFFECTS);
-                    effects.push(("none".into(), "Don't control".into()));
-                    w::form_row(ui, t, "Effect", |ui| {
-                        w::combo(ui, "light_effect", &mut self.effect, &effects, 220.0);
-                    });
-                    w::form_row(ui, t, "Colours", |ui| {
-                        for c in self.colors.iter_mut() {
-                            w::color_button(ui, c);
-                        }
-                        if ui.add_enabled(self.colors.len() < 6, egui::Button::new("+").min_size(egui::vec2(32.0, 26.0))).clicked() {
-                            self.colors.push("#ffffff".into());
-                        }
-                        if ui.add_enabled(self.colors.len() > 1, egui::Button::new("−").min_size(egui::vec2(32.0, 26.0))).clicked() {
-                            self.colors.pop();
-                        }
-                    });
-                    w::form_row(ui, t, "Speed", |ui| {
-                        w::slider(ui, &mut self.speed, 1, 100, "");
-                    });
-                    w::form_row(ui, t, "Brightness", |ui| {
-                        w::slider(ui, &mut self.brightness, 0, 100, "%");
-                    });
-                    w::form_row(ui, t, "Direction", |ui| {
-                        w::combo(ui, "light_dir", &mut self.direction, &w::pairs(&[("cw", "Clockwise"), ("ccw", "Counter-clockwise")]), 180.0);
+                    if !parts.is_empty() {
+                        w::form_row(ui, t, "Part", |ui| {
+                            let mut pick = None;
+                            if ui.selectable_label(self.part.is_empty(), "Whole fan").clicked() {
+                                pick = Some(String::new());
+                            }
+                            for (key, label) in effects::PARTS {
+                                if parts.iter().any(|p| p == key) && ui.selectable_label(self.part == *key, *label).clicked() {
+                                    pick = Some(key.to_string());
+                                }
+                            }
+                            if let Some(p) = pick.filter(|p| *p != self.part) {
+                                self.switch_part(&p);
+                            }
+                        });
+                    }
+                    let mut editable = true;
+                    if !self.part.is_empty() {
+                        let mut same = !self.regions.contains_key(&self.part);
+                        w::form_row(ui, t, "", |ui| {
+                            if ui.checkbox(&mut same, "Same as the whole fan").changed() {
+                                if same {
+                                    self.regions.remove(&self.part);
+                                    let whole = self.whole.clone();
+                                    self.show_spec(&whole);
+                                } else {
+                                    self.regions.insert(self.part.clone(), self.fields());
+                                    self.follow = false;
+                                }
+                            }
+                        });
+                        editable = !same;
+                    }
+                    ui.add_enabled_ui(editable, |ui| {
+                        let mut effects: Vec<(String, String)> = w::pairs(effects::EFFECTS);
+                        effects.push(("none".into(), "Don't control".into()));
+                        w::form_row(ui, t, "Effect", |ui| {
+                            w::combo(ui, "light_effect", &mut self.effect, &effects, 220.0);
+                        });
+                        w::form_row(ui, t, "Colours", |ui| {
+                            for c in self.colors.iter_mut() {
+                                w::color_button(ui, c);
+                            }
+                            if ui.add_enabled(self.colors.len() < 6, egui::Button::new("+").min_size(egui::vec2(32.0, 26.0))).clicked() {
+                                self.colors.push("#ffffff".into());
+                            }
+                            if ui.add_enabled(self.colors.len() > 1, egui::Button::new("−").min_size(egui::vec2(32.0, 26.0))).clicked() {
+                                self.colors.pop();
+                            }
+                        });
+                        w::form_row(ui, t, "Speed", |ui| {
+                            w::slider(ui, &mut self.speed, 1, 100, "");
+                        });
+                        w::form_row(ui, t, "Brightness", |ui| {
+                            w::slider(ui, &mut self.brightness, 0, 100, "%");
+                        });
+                        w::form_row(ui, t, "Direction", |ui| {
+                            w::combo(ui, "light_dir", &mut self.direction, &w::pairs(&[("cw", "Clockwise"), ("ccw", "Counter-clockwise")]), 180.0);
+                        });
                     });
                     ui.add_space(8.0);
-                    self.preview.show(ui, t, &self.spec(), &zones);
+                    match layout {
+                        Some(l) => self.preview.show_cl(ui, t, &self.spec(), l),
+                        None => self.preview.show(ui, t, &self.spec(), &zones),
+                    }
                 });
                 ui.add_space(10.0);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {

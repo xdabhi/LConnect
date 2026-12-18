@@ -39,6 +39,7 @@ struct Target {
     id: String,
     zones: Vec<usize>,
     spec: Value,
+    cl: Option<effects::ClLayout>,
 }
 
 pub struct Service {
@@ -567,17 +568,17 @@ impl Service {
         if let Some(w) = self.wireless.lock().clone() {
             for d in w.snapshot() {
                 if d.led_count() > 0 {
-                    out.push(Target { kind: "wireless", id: d.id(), zones: d.zone_led_counts(), spec: spec_of(&d.id()) });
+                    out.push(Target { kind: "wireless", id: d.id(), zones: d.zone_led_counts(), spec: spec_of(&d.id()), cl: d.cl_layout() });
                 }
             }
         }
         for (key, p) in self.panels.lock().iter() {
             if p.is_aio() && !p.wireless_mode.load(Ordering::SeqCst) {
-                out.push(Target { kind: "h2ring", id: key.clone(), zones: vec![24], spec: spec_of(key) });
+                out.push(Target { kind: "h2ring", id: key.clone(), zones: vec![24], spec: spec_of(key), cl: None });
             }
         }
         for (key, r) in self.rings.lock().iter() {
-            out.push(Target { kind: "ledring", id: key.clone(), zones: vec![r.led_count], spec: spec_of(key) });
+            out.push(Target { kind: "ledring", id: key.clone(), zones: vec![r.led_count], spec: spec_of(key), cl: None });
         }
         let o = cfg.get("openrgb").cloned().unwrap_or(Value::Null);
         if config::truthy(o.get("enabled").or(Some(&json!(true)))) {
@@ -591,7 +592,7 @@ impl Service {
                 let own = light.get(&id).filter(|v| config::truthy(Some(v)));
                 let spec = own.or_else(|| if follow { light.get("*").filter(|v| config::truthy(Some(v))) } else { None });
                 let zones = d.get("zones").and_then(|z| z.as_array()).map(|a| a.iter().filter_map(|n| n.as_u64()).map(|n| n as usize).collect()).unwrap_or_default();
-                out.push(Target { kind: "openrgb", id, zones, spec: spec.cloned().unwrap_or(Value::Null) });
+                out.push(Target { kind: "openrgb", id, zones, spec: spec.cloned().unwrap_or(Value::Null), cl: None });
             }
         }
         out.retain(|t| config::truthy(Some(&t.spec)) && t.spec.s("effect") != Some("none"));
@@ -659,7 +660,10 @@ impl Service {
             if self.applied_light.lock().get(&tg.id) == Some(&key) {
                 continue;
             }
-            let (mut frames, mut interval) = effects::loop_frames(&tg.spec, &tg.zones, 90);
+            let (mut frames, mut interval) = match tg.cl {
+                Some(layout) if layout.led_count() == tg.zones.iter().sum::<usize>() => effects::cl_loop_frames(&tg.spec, layout, 90),
+                _ => effects::loop_frames(&tg.spec, &tg.zones, 90),
+            };
             let res: anyhow::Result<()> = (|| {
                 if tg.kind == "wireless" {
                     let Some(w) = &wireless else { return Ok(()) };

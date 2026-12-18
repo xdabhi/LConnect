@@ -24,6 +24,7 @@ fn effect_names() -> Vec<&'static str> {
     let mut v: Vec<&str> = EFFECTS.iter().map(|e| e.0).collect();
     v.sort();
     v.push("none");
+    v.push("same");
     v
 }
 
@@ -74,6 +75,10 @@ enum Cmd {
         brightness: i64,
         #[arg(short, long, default_value = "cw", value_parser = ["cw", "ccw"])]
         direction: String,
+        /// CL fans and HydroShift II: light only the hub, the outer ring or the pump ring
+        /// ('same' as the effect puts that part back on the whole-fan effect)
+        #[arg(short, long, default_value = "all", value_parser = ["all", "hub", "ring", "pump"])]
+        part: String,
     },
     /// choose what an LCD shows
     Screen {
@@ -310,22 +315,67 @@ fn cmd_fan(target: String, value: String, pump: bool, sensor: Option<String>) {
     });
 }
 
-fn cmd_light(target: String, effect: String, color: Vec<String>, speed: i64, brightness: i64, direction: String) {
+fn cmd_light(target: String, effect: String, color: Vec<String>, speed: i64, brightness: i64, direction: String, part: String) {
     let colors = if color.is_empty() { vec!["#ff0000".to_string()] } else { color };
     let spec = json!({"effect": effect, "colors": colors, "speed": speed, "brightness": brightness, "direction": direction});
+    if effect == "same" && part == "all" {
+        die("'same' only works with --part hub, ring or pump");
+    }
+    // Put `spec` on one part of `entry`, or take that part's own effect away.
+    let set_part = |entry: &mut Value| {
+        let regions = child(entry, "regions");
+        let o = regions.as_object_mut().unwrap();
+        if effect == "same" {
+            o.remove(&part);
+        } else {
+            o.insert(part.clone(), spec.clone());
+        }
+        if o.is_empty() {
+            entry.as_object_mut().unwrap().remove("regions");
+        }
+    };
     update_config(|cfg, devices| {
         let light = child(cfg, "lighting");
+        let global = light.get("*").filter(|v| v.as_object().map(|o| !o.is_empty()).unwrap_or(false)).cloned();
+        let base = || global.clone().unwrap_or_else(|| json!({"effect": "static", "colors": ["#ffffff"], "speed": 50, "brightness": 100, "direction": "cw"}));
         if target == "all" || target == "*" {
-            *light = json!({"*": spec});
+            if part == "all" {
+                *light = json!({"*": spec});
+            } else {
+                if light.get("*").is_none() {
+                    light.as_object_mut().unwrap().insert("*".into(), base());
+                }
+                for (_, entry) in light.as_object_mut().unwrap().iter_mut() {
+                    if entry.is_object() {
+                        set_part(entry);
+                    }
+                }
+            }
             return;
         }
-        for id in resolve_targets(devices, &target, &["wireless", "lcd", "ledring", "openrgb"]) {
-            if let Some(d) = devices.iter().find(|d| d.s("id") == Some(id.as_str())) {
+        let kinds: &[&str] = if part == "all" { &["wireless", "lcd", "ledring", "openrgb"] } else { &["wireless"] };
+        for id in resolve_targets(devices, &target, kinds) {
+            let dev = devices.iter().find(|d| d.s("id") == Some(id.as_str()));
+            if let Some(d) = dev {
                 if d.s("type") == Some("openrgb") && !d.b("controlled") {
                     println!("note: {id} is not in openrgb.devices, so LConnect leaves it alone; add it in Settings or the config file");
                 }
             }
-            light.as_object_mut().unwrap().insert(id, spec.clone());
+            if part == "all" {
+                light.as_object_mut().unwrap().insert(id, spec.clone());
+                continue;
+            }
+            let parts: Vec<String> = dev.and_then(|d| d.get("parts")).and_then(|p| p.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
+            if !parts.contains(&part) {
+                println!("note: {id} has no separate {part}, so it was left alone");
+                continue;
+            }
+            let o = light.as_object_mut().unwrap();
+            let entry = o.entry(id).or_insert_with(base);
+            if !entry.is_object() {
+                *entry = base();
+            }
+            set_part(entry);
         }
     });
 }
@@ -642,7 +692,7 @@ fn main() {
         }
         Cmd::Status { json } => cmd_status(json),
         Cmd::Fan { target, value, pump, sensor } => cmd_fan(target, value, pump, sensor),
-        Cmd::Light { target, effect, color, speed, brightness, direction } => cmd_light(target, effect, color, speed, brightness, direction),
+        Cmd::Light { target, effect, color, speed, brightness, direction, part } => cmd_light(target, effect, color, speed, brightness, direction, part),
         Cmd::Screen { target, mode, path, text, brightness, rotation, fps, background, dim, layout, font } => {
             cmd_screen(target, mode, path, text, brightness, rotation, fps, background, dim, layout, font)
         }

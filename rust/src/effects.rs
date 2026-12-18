@@ -287,6 +287,139 @@ pub fn loop_frames(spec: &Value, zones: &[usize], max_frames: usize) -> (Vec<Vec
     (frames, interval)
 }
 
+// ---------------------------------------------------------------------------
+// CL fans: hub and outer ring
+//
+// A UNI FAN CL (and each radiator fan of a HydroShift II) has 24 LEDs:
+// [0, 8) the hub, [8, 16) and [16, 24) the two rows of the outer ring.
+// The hub LEDs are wired out of ring order. Layout from sgtaziz/lian-li-linux
+// (MIT), crates/lianli-media/src/rgb/cl/engine.rs.
+
+/// The parts of a CL-style device that can take their own effect, in config order.
+pub const PARTS: &[(&str, &str)] = &[("pump", "Pump ring"), ("hub", "Hub"), ("ring", "Outer ring")];
+
+/// Hub LED (1-based, within one fan) for each step of a clockwise walk, reversed.
+const CL_HUB_ORDER: [usize; 8] = [2, 3, 1, 4, 8, 5, 7, 6];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClLayout {
+    /// A 24-LED pump ring comes first (HydroShift II).
+    pub pump: bool,
+    pub fans: usize,
+}
+
+impl ClLayout {
+    pub fn led_count(&self) -> usize {
+        self.base() + 24 * self.fans
+    }
+
+    fn base(&self) -> usize {
+        if self.pump {
+            24
+        } else {
+            0
+        }
+    }
+
+    pub fn parts(&self) -> Vec<&'static str> {
+        PARTS.iter().map(|p| p.0).filter(|p| *p != "pump" || self.pump).collect()
+    }
+
+    /// LED index of step `i` (0..8) of `part` on fan `fan`; the ring has two rows.
+    pub fn leds(&self, part: &str, fan: usize, i: usize) -> [usize; 2] {
+        let base = self.base() + fan * 24;
+        match part {
+            "hub" => {
+                let l = base + CL_HUB_ORDER[7 - i] - 1;
+                [l, l]
+            }
+            _ => [base + 8 + i, base + 16 + i],
+        }
+    }
+}
+
+/// The effect a part runs: its own entry under "regions", else the whole spec.
+pub fn part_spec(spec: &Value, part: &str) -> Value {
+    if let Some(p) = spec.get("regions").and_then(|r| r.get(part)).filter(|v| v.as_object().map(|o| !o.is_empty()).unwrap_or(false)) {
+        return p.clone();
+    }
+    let mut s = spec.clone();
+    if let Some(o) = s.as_object_mut() {
+        o.remove("regions");
+    }
+    s
+}
+
+/// Length of one seamless loop of `spec`, or None when it doesn't move.
+pub fn loop_period(spec: &Value) -> Option<f64> {
+    let effect = spec.s("effect").unwrap_or("static");
+    if !is_animated(effect) {
+        return None;
+    }
+    let mut period = period_seconds(spec.f("speed").unwrap_or(50.0));
+    let pal = palette(spec);
+    if effect == "breathing" && pal.len() > 1 {
+        period *= pal.len() as f64;
+    }
+    Some(period)
+}
+
+/// One frame for a CL-style device. `time(part)` gives the time to render that part at.
+pub fn cl_frame_at(spec: &Value, layout: ClLayout, time: impl Fn(&str, &Value) -> f64) -> Vec<Rgb> {
+    let mut out = vec![(0, 0, 0); layout.led_count()];
+    for part in layout.parts() {
+        let ps = part_spec(spec, part);
+        if ps.s("effect") == Some("none") {
+            continue;
+        }
+        let t = time(part, &ps);
+        if part == "pump" {
+            let ring = frame(&ps, t, &[24]);
+            out[..24].copy_from_slice(&ring);
+            continue;
+        }
+        let zones = vec![8; layout.fans];
+        let colors = frame(&ps, t, &zones);
+        for fan in 0..layout.fans {
+            for i in 0..8 {
+                for l in layout.leds(part, fan, i) {
+                    out[l] = colors[fan * 8 + i];
+                }
+            }
+        }
+    }
+    out
+}
+
+/// One frame at time `t` (for previews and streaming).
+pub fn cl_frame(spec: &Value, t: f64, layout: ClLayout) -> Vec<Rgb> {
+    cl_frame_at(spec, layout, |_, _| t)
+}
+
+/// A seamless loop for a CL-style device. Each part's loop is stretched a little so
+/// that a whole number of its loops fits the longest one.
+pub fn cl_loop_frames(spec: &Value, layout: ClLayout, max_frames: usize) -> (Vec<Vec<Rgb>>, i64) {
+    let periods: Vec<f64> = layout.parts().iter().filter_map(|p| loop_period(&part_spec(spec, p))).collect();
+    let Some(total) = periods.iter().copied().reduce(f64::max) else {
+        return (vec![cl_frame(spec, 0.0, layout)], 1000);
+    };
+    let n = ((total / 0.04) as usize).clamp(8, max_frames.max(8));
+    let interval = ((total * 1000.0 / n as f64) as i64).max(10);
+    let frames = (0..n)
+        .map(|k| {
+            let t = k as f64 * total / n as f64;
+            cl_frame_at(spec, layout, |_, ps| match loop_period(ps) {
+                Some(p) => {
+                    let loops = (total / p).round().max(1.0);
+                    t * p * loops / total
+                }
+                None => 0.0,
+            })
+        })
+        .collect();
+    (frames, interval)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -320,6 +453,7 @@ mod tests {
 #[cfg(test)]
 mod golden {
     use super::*;
+    use serde_json::json;
 
     /// Frames generated by the Python effects module (tests/data/effects.json).
     #[test]
@@ -339,5 +473,50 @@ mod golden {
             let got = frame(&case["spec"], case["t"].as_f64().unwrap(), &zones);
             assert_eq!(got, rgb(&case["frame"]), "{} t={}", case["spec"], case["t"]);
         }
+    }
+
+    #[test]
+    fn cl_layout_covers_every_led_once_per_row() {
+        let l = ClLayout { pump: true, fans: 3 };
+        let mut hit = vec![0; l.led_count()];
+        for part in ["hub", "ring"] {
+            for fan in 0..3 {
+                for i in 0..8 {
+                    let [a, b] = l.leds(part, fan, i);
+                    hit[a] += 1;
+                    if b != a {
+                        hit[b] += 1;
+                    }
+                }
+            }
+        }
+        assert!(hit[..24].iter().all(|&h| h == 0));
+        assert!(hit[24..].iter().all(|&h| h == 1));
+    }
+
+    #[test]
+    fn cl_parts_take_their_own_effect() {
+        let spec = json!({"effect": "static", "colors": ["#ffffff"],
+            "regions": {"hub": {"effect": "static", "colors": ["#ff0000"]}, "ring": {"effect": "static", "colors": ["#0000ff"]}}});
+        let l = ClLayout { pump: true, fans: 2 };
+        let f = cl_frame(&spec, 0.0, l);
+        assert!(f[..24].iter().all(|&c| c == (255, 255, 255)));
+        for fan in 0..2 {
+            let b = 24 + fan * 24;
+            assert!(f[b..b + 8].iter().all(|&c| c == (255, 0, 0)));
+            assert!(f[b + 8..b + 24].iter().all(|&c| c == (0, 0, 255)));
+        }
+        let (frames, _) = cl_loop_frames(&spec, l, 90);
+        assert_eq!(frames.len(), 1);
+    }
+
+    #[test]
+    fn cl_loop_mixes_periods() {
+        let spec = json!({"effect": "spin", "colors": ["#ffffff"], "speed": 10,
+            "regions": {"hub": {"effect": "rainbow", "speed": 80}}});
+        let (frames, interval) = cl_loop_frames(&spec, ClLayout { pump: false, fans: 3 }, 90);
+        assert!(frames.len() >= 8 && frames.len() <= 90);
+        assert!(interval >= 10);
+        assert!(frames.iter().all(|f| f.len() == 72));
     }
 }

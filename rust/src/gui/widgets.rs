@@ -458,6 +458,42 @@ impl LedPreview {
     }
 }
 
+impl LedPreview {
+    /// CL fans: each fan as an outer ring of 8 around a hub of 8, after the pump ring if any.
+    pub fn show_cl(&self, ui: &mut Ui, t: &Tokens, spec: &Value, layout: effects::ClLayout) {
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 150.0), Sense::hover());
+        let p = ui.painter_at(rect);
+        p.rect_filled(rect, CornerRadius::same(8), t.canvas);
+        let colors = effects::cl_frame(spec, self.t0.elapsed().as_secs_f64(), layout);
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(40));
+        let n = (layout.fans + usize::from(layout.pump)).max(1) as f32;
+        let (w, h) = (rect.width(), rect.height());
+        let size = (h - 20.0).min((w - 20.0) / n - 10.0);
+        if size <= 10.0 {
+            return;
+        }
+        let dot = (size / 22.0).max(3.0);
+        let center = |slot: usize| pos2(rect.left() + 10.0 + (w - 20.0) / n * (slot as f32 + 0.5), rect.center().y);
+        let ring = |c: Pos2, r: f32, count: usize, at: &dyn Fn(usize) -> usize| {
+            for i in 0..count {
+                let ang = std::f32::consts::TAU * i as f32 / count as f32 - std::f32::consts::FRAC_PI_2;
+                let col = colors.get(at(i)).copied().unwrap_or((0, 0, 0));
+                p.circle_filled(pos2(c.x + r * ang.cos(), c.y + r * ang.sin()), dot, c32(col));
+            }
+        };
+        let mut slot = 0;
+        if layout.pump {
+            ring(center(0), size / 2.0 - 6.0, 24, &|i| i);
+            slot = 1;
+        }
+        for fan in 0..layout.fans {
+            let c = center(slot + fan);
+            ring(c, size / 2.0 - 6.0, 8, &|i| layout.leds("ring", fan, i)[0]);
+            ring(c, size / 4.0, 8, &|i| layout.leds("hub", fan, i)[0]);
+        }
+    }
+}
+
 // --- MC-3 preview --------------------------------------------------------------------
 
 /// The Thermalright MC-3 Digital's four digits, drawn from the same mask and

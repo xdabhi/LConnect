@@ -164,6 +164,11 @@ impl WirelessDevice {
         self.zone_led_counts().iter().sum()
     }
 
+    /// CL fans and HydroShift II radiator fans: a hub and an outer ring per fan.
+    pub fn cl_layout(&self) -> Option<crate::effects::ClLayout> {
+        matches!(self.kind, "cl" | "clv2" | "h2s" | "h2c").then(|| crate::effects::ClLayout { pump: self.is_aio(), fans: self.fan_count })
+    }
+
     /// An AIO that reports no fans has L-Connect's "MB RPM Sync" on: its fans then follow the
     /// motherboard header and ignore wireless speed commands. Only reported, not switched.
     pub fn rpm_sync_suspected(&self) -> bool {
@@ -186,6 +191,7 @@ impl WirelessDevice {
             "mb_sync": self.mb_sync,
             "rpm_sync": self.rpm_sync_suspected(),
             "zones": self.zone_led_counts(),
+            "parts": self.cl_layout().map(|l| l.parts()).unwrap_or_default(),
             "is_aio": self.is_aio(),
         })
     }
