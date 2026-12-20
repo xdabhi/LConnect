@@ -10,7 +10,6 @@ use crate::sensors::{metric_info, METRICS};
 use egui::{pos2, vec2, Color32, CornerRadius, Rect, Sense, Shape, Stroke, StrokeKind, Ui};
 use image::RgbImage;
 use serde_json::{json, Value};
-use std::path::PathBuf;
 
 const CLOCK_FORMATS: [&str; 7] = ["%H:%M", "%H:%M:%S", "%I:%M %p", "%a %d %b", "%A", "%d/%m/%Y", "%B %d"];
 const SNAP_PX: f64 = 6.0;
@@ -67,9 +66,7 @@ fn round4(v: f64) -> f64 {
 
 fn pick_file(title: &str, filters: &[(&str, &[&str])]) -> Option<String> {
     let mut d = rfd::FileDialog::new().set_title(title);
-    if let Some(h) = std::env::var_os("HOME") {
-        d = d.set_directory(PathBuf::from(h));
-    }
+    d = d.set_directory(crate::config::home());
     for (name, exts) in filters {
         d = d.add_filter(*name, exts);
     }

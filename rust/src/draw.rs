@@ -73,6 +73,18 @@ fn font_dirs() -> Vec<PathBuf> {
     for d in ["/usr/share/fonts", "/usr/local/share/fonts", "/run/current-system/sw/share/X11/fonts"] {
         dirs.push(PathBuf::from(d));
     }
+    #[cfg(windows)]
+    {
+        // fonts installed "for me only", then the system ones
+        if let Some(l) = std::env::var_os("LOCALAPPDATA") {
+            dirs.push(PathBuf::from(l).join(r"Microsoft\Windows\Fonts"));
+        }
+        let win = std::env::var_os("WINDIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+        dirs.push(win.join("Fonts"));
+        if let Some(exe) = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("fonts"))) {
+            dirs.push(exe);
+        }
+    }
     dirs
 }
 
@@ -128,6 +140,18 @@ pub fn font_path_uncached(bold: bool, italic: bool, family: &str) -> Option<Path
     }
     if let Some(p) = find_file(dejavu(bold, italic)) {
         return Some(p);
+    }
+    // Windows without the bundled fonts folder: Segoe UI is always there
+    if cfg!(windows) {
+        let seg = match (bold, italic) {
+            (false, false) => "segoeui.ttf",
+            (true, false) => "segoeuib.ttf",
+            (false, true) => "segoeuii.ttf",
+            (true, true) => "segoeuiz.ttf",
+        };
+        if let Some(p) = find_file(seg) {
+            return Some(p);
+        }
     }
     if italic {
         return font_path_uncached(bold, false, "");
@@ -434,4 +458,59 @@ pub fn over(background: &RgbImage, overlay: &Pixmap) -> RgbImage {
     let mut pm = to_pixmap(background);
     pm.draw_pixmap(0, 0, overlay.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
     to_rgb(&pm)
+}
+
+/// The app icon (packaging/lconnect.svg) as straight-alpha RGBA, `size` x `size`,
+/// drawn with tiny-skia so no image file is needed (window icon and Windows tray icon).
+pub fn app_icon_rgba(size: u32) -> Option<Vec<u8>> {
+    use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Stroke as SkStroke, Transform};
+    let k = size as f32 / 64.0;
+    let mut pm = Pixmap::new(size, size)?;
+    let paint = |r: u8, g: u8, b: u8, a: f32| {
+        let mut p = Paint::default();
+        p.set_color(Color::from_rgba8(r, g, b, (a * 255.0) as u8));
+        p.anti_alias = true;
+        p
+    };
+    let rr = {
+        let (w, r) = (64.0 * k, 14.0 * k);
+        let mut pb = PathBuilder::new();
+        pb.move_to(r, 0.0);
+        pb.line_to(w - r, 0.0);
+        pb.quad_to(w, 0.0, w, r);
+        pb.line_to(w, w - r);
+        pb.quad_to(w, w, w - r, w);
+        pb.line_to(r, w);
+        pb.quad_to(0.0, w, 0.0, w - r);
+        pb.line_to(0.0, r);
+        pb.quad_to(0.0, 0.0, r, 0.0);
+        pb.close();
+        pb.finish()?
+    };
+    pm.fill_path(&rr, &paint(0x0d, 0x11, 0x17, 1.0), FillRule::Winding, Transform::identity(), None);
+    let ring = PathBuilder::from_circle(32.0 * k, 32.0 * k, 20.0 * k)?;
+    let st = SkStroke { width: 5.0 * k, ..Default::default() };
+    pm.stroke_path(&ring, &paint(0, 0xd1, 0xff, 1.0), &st, Transform::identity(), None);
+    // three wedges of radius 18 between the given angles (degrees, clockwise from 12 o'clock)
+    for (a0, a1, alpha) in [(0.0f32, 56.3f32, 0.9f32), (121.0, 186.4, 0.6), (237.0, 303.0, 0.35)] {
+        let mut pb = PathBuilder::new();
+        pb.move_to(32.0 * k, 32.0 * k);
+        let steps = 16;
+        for i in 0..=steps {
+            let a = (a0 + (a1 - a0) * i as f32 / steps as f32).to_radians();
+            pb.line_to((32.0 + 18.0 * a.sin()) * k, (32.0 - 18.0 * a.cos()) * k);
+        }
+        pb.close();
+        if let Some(p) = pb.finish() {
+            pm.fill_path(&p, &paint(0, 0xd1, 0xff, alpha), FillRule::Winding, Transform::identity(), None);
+        }
+    }
+    let dot = PathBuilder::from_circle(32.0 * k, 32.0 * k, 5.0 * k)?;
+    pm.fill_path(&dot, &paint(255, 255, 255, 1.0), FillRule::Winding, Transform::identity(), None);
+    // tiny-skia stores premultiplied RGBA; callers want straight alpha
+    let rgba: Vec<u8> = pm.pixels().iter().flat_map(|p| {
+        let c = p.demultiply();
+        [c.red(), c.green(), c.blue(), c.alpha()]
+    }).collect();
+    Some(rgba)
 }

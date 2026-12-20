@@ -9,7 +9,7 @@ use chrono::{DateTime, Local};
 use image::{imageops, AnimationDecoder, DynamicImage, ImageDecoder, ImageReader, RgbImage, RgbaImage};
 use serde_json::Value;
 use std::io::Read;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use tiny_skia::Pixmap;
 
 pub const MODES: &[(&str, &str)] = &[
@@ -198,7 +198,7 @@ impl VideoSource {
     fn start(&mut self) -> anyhow::Result<()> {
         let (w, h) = self.size;
         let vf = format!("fps={},scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}", self.fps);
-        let child = Command::new("ffmpeg")
+        let child = crate::platform::command("ffmpeg")
             .args(["-loglevel", "error", "-nostdin", "-i", &self.path, "-vf", &vf, "-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())

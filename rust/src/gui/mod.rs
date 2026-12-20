@@ -23,6 +23,8 @@ enum Req {
     SetConfig(Value),
     StartDaemon,
     Systemctl(Vec<String>),
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Autostart(bool),
 }
 
 enum Resp {
@@ -70,6 +72,18 @@ fn backend(rx: Receiver<Req>, tx: Sender<Resp>, ctx: egui::Context) {
                 send(Resp::Message("systemd".into(), if text.is_empty() { "Done".into() } else { text }));
                 continue;
             }
+            Req::Autostart(on) => {
+                #[cfg(windows)]
+                let text = match crate::platform::set_autostart(on) {
+                    Ok(()) if on => "LConnect now starts in the background when you sign in to Windows.".to_string(),
+                    Ok(()) => "LConnect no longer starts with Windows.".to_string(),
+                    Err(e) => format!("Couldn't change it: {e:#}"),
+                };
+                #[cfg(not(windows))]
+                let text = format!("Start at login ({on}) is handled by systemd on Linux.");
+                send(Resp::Message("Start with Windows".into(), text));
+                continue;
+            }
         }
         // refresh
         let res: Result<Value, IpcError> = (|| {
@@ -91,7 +105,7 @@ fn backend(rx: Receiver<Req>, tx: Sender<Resp>, ctx: egui::Context) {
             Err(IpcError::NotRunning(_)) => {
                 connected = false;
                 send(Resp::Error {
-                    msg: "The LConnect daemon is not running, so devices can't be controlled. Start it here or with: systemctl --user start lconnect".into(),
+                    msg: format!("The LConnect daemon is not running, so devices can't be controlled. Start it here, or {}", crate::platform::start_hint()),
                     can_start: true,
                 });
             }
@@ -103,6 +117,27 @@ fn backend(rx: Receiver<Req>, tx: Sender<Resp>, ctx: egui::Context) {
     }
 }
 
+#[cfg(windows)]
+fn start_daemon() {
+    // the background (tray) mode runs the daemon; fall back to a bare daemon
+    let cmd = match crate::platform::sibling_exe("lconnect-gui") {
+        Some(gui) => {
+            let mut c = std::process::Command::new(gui);
+            c.arg("--tray");
+            c
+        }
+        None => {
+            let mut c = std::process::Command::new(crate::platform::sibling_exe("lconnect").unwrap_or_else(|| "lconnect.exe".into()));
+            c.arg("daemon");
+            c
+        }
+    };
+    if let Err(e) = crate::platform::spawn_detached(cmd) {
+        log::error!("cannot start the daemon: {e}");
+    }
+}
+
+#[cfg(not(windows))]
 fn start_daemon() {
     if crate::sensors::which("systemctl").is_some() {
         let ok = std::process::Command::new("systemctl").args(["--user", "start", "lconnect.service"]).status().map(|s| s.success()).unwrap_or(false);
@@ -113,14 +148,9 @@ fn start_daemon() {
     // fall back to the lconnect binary next to us (or on PATH)
     let exe = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("lconnect"))).filter(|p| p.exists());
     let bin = exe.map(|p| p.into_os_string()).unwrap_or_else(|| "lconnect".into());
-    use std::os::unix::process::CommandExt;
-    let _ = std::process::Command::new(bin)
-        .arg("daemon")
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .process_group(0)
-        .spawn();
+    let mut c = std::process::Command::new(bin);
+    c.arg("daemon");
+    let _ = crate::platform::spawn_detached(c);
 }
 
 /// What every page can read and change.
@@ -147,6 +177,11 @@ impl Shared {
 
     pub fn start_daemon(&self) {
         let _ = self.tx.send(Req::StartDaemon);
+    }
+
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn autostart(&self, on: bool) {
+        let _ = self.tx.send(Req::Autostart(on));
     }
 
     pub fn systemctl(&self, a: &[&str]) {
@@ -379,57 +414,9 @@ fn install_fonts(ctx: &egui::Context) {
     ctx.set_fonts(fonts);
 }
 
-/// The app icon (packaging/lconnect.svg), drawn with tiny-skia so no image file is needed.
+/// The app icon, drawn by `draw::app_icon_rgba`.
 fn icon() -> Option<egui::IconData> {
-    use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Stroke as SkStroke, Transform};
-    let k = 2.0f32; // 64 -> 128 px
-    let mut pm = Pixmap::new(128, 128)?;
-    let paint = |r: u8, g: u8, b: u8, a: f32| {
-        let mut p = Paint::default();
-        p.set_color(Color::from_rgba8(r, g, b, (a * 255.0) as u8));
-        p.anti_alias = true;
-        p
-    };
-    let rr = {
-        let (w, r) = (64.0 * k, 14.0 * k);
-        let mut pb = PathBuilder::new();
-        pb.move_to(r, 0.0);
-        pb.line_to(w - r, 0.0);
-        pb.quad_to(w, 0.0, w, r);
-        pb.line_to(w, w - r);
-        pb.quad_to(w, w, w - r, w);
-        pb.line_to(r, w);
-        pb.quad_to(0.0, w, 0.0, w - r);
-        pb.line_to(0.0, r);
-        pb.quad_to(0.0, 0.0, r, 0.0);
-        pb.close();
-        pb.finish()?
-    };
-    pm.fill_path(&rr, &paint(0x0d, 0x11, 0x17, 1.0), FillRule::Winding, Transform::identity(), None);
-    let ring = PathBuilder::from_circle(32.0 * k, 32.0 * k, 20.0 * k)?;
-    let st = SkStroke { width: 5.0 * k, ..Default::default() };
-    pm.stroke_path(&ring, &paint(0, 0xd1, 0xff, 1.0), &st, Transform::identity(), None);
-    // three wedges of radius 18 between the given angles (degrees, clockwise from 12 o'clock)
-    for (a0, a1, alpha) in [(0.0f32, 56.3f32, 0.9f32), (121.0, 186.4, 0.6), (237.0, 303.0, 0.35)] {
-        let mut pb = PathBuilder::new();
-        pb.move_to(32.0 * k, 32.0 * k);
-        let steps = 16;
-        for i in 0..=steps {
-            let a = (a0 + (a1 - a0) * i as f32 / steps as f32).to_radians();
-            pb.line_to((32.0 + 18.0 * a.sin()) * k, (32.0 - 18.0 * a.cos()) * k);
-        }
-        pb.close();
-        if let Some(p) = pb.finish() {
-            pm.fill_path(&p, &paint(0, 0xd1, 0xff, alpha), FillRule::Winding, Transform::identity(), None);
-        }
-    }
-    let dot = PathBuilder::from_circle(32.0 * k, 32.0 * k, 5.0 * k)?;
-    pm.fill_path(&dot, &paint(255, 255, 255, 1.0), FillRule::Winding, Transform::identity(), None);
-    // tiny-skia stores premultiplied RGBA; egui wants straight alpha
-    let rgba = pm.pixels().iter().flat_map(|p| {
-        let c = p.demultiply();
-        [c.red(), c.green(), c.blue(), c.alpha()]
-    }).collect();
+    let rgba = crate::draw::app_icon_rgba(128)?;
     Some(egui::IconData { width: 128, height: 128, rgba })
 }
 

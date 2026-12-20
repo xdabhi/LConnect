@@ -31,6 +31,26 @@ eframe = { version = "0.31", optional = true, default-features = false, features
 egui = { version = "0.31", optional = true }
 rfd = { version = "0.15", optional = true, default-features = false, features = ["xdg-portal", "tokio"] }
 
+[target.'cfg(windows)'.dependencies]
+# libusb is built from source and linked in, so lconnect.exe needs no DLL.
+rusb = { version = "0.9", features = ["vendored"] }
+# Most of the controllers are HID devices on Windows (hid.dll, no driver install).
+hidapi = { version = "2", default-features = false, features = ["windows-native"] }
+# Named pipe for the daemon <-> app/CLI channel.
+interprocess = { version = "2", default-features = false }
+windows-sys = { version = "0.59", features = [
+  "Win32_Foundation",
+  "Win32_System_Threading",
+  "Win32_System_SystemInformation",
+  "Win32_System_Performance",
+  "Win32_System_Power",
+  "Win32_System_LibraryLoader",
+  "Win32_System_Console",
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
+  "Win32_Graphics_Gdi",
+] }
+
 [[bin]]
 name = "lconnect"
 path = "src/bin/lconnect.rs"

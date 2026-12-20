@@ -15,7 +15,7 @@
 //! The firmware answers the handshake only once per power cycle, so a good reply
 //! is cached on disk and reused. Frames need about 30 ms between them.
 
-use crate::config::{expand_user, Get};
+use crate::config::Get;
 use crate::devices::wireless::Rgb;
 use crate::sensors::Readings;
 use crate::usbio::{UsbBulk, UsbResult};
@@ -348,8 +348,7 @@ pub fn state_dir() -> PathBuf {
             return PathBuf::from(p);
         }
     }
-    let base = std::env::var("XDG_STATE_HOME").ok().filter(|s| !s.is_empty()).map(PathBuf::from).unwrap_or_else(|| expand_user("~/.local/state"));
-    base.join("lconnect")
+    crate::platform::state_base().join("lconnect")
 }
 
 fn cache_path() -> PathBuf {

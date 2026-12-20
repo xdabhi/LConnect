@@ -61,7 +61,8 @@ pub fn default_screen() -> Value {
 }
 
 pub fn home() -> PathBuf {
-    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"))
+    let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    std::env::var_os(var).or_else(|| std::env::var_os("HOME")).filter(|s| !s.is_empty()).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"))
 }
 
 pub fn expand_user(p: &str) -> PathBuf {
@@ -75,8 +76,7 @@ pub fn expand_user(p: &str) -> PathBuf {
 }
 
 pub fn config_dir() -> PathBuf {
-    let base = std::env::var("XDG_CONFIG_HOME").ok().filter(|s| !s.is_empty()).map(PathBuf::from).unwrap_or_else(|| home().join(".config"));
-    base.join("lconnect")
+    crate::platform::config_base().join("lconnect")
 }
 
 pub fn config_path() -> PathBuf {

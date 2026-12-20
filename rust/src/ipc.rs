@@ -1,16 +1,19 @@
 //! Newline-delimited JSON over a Unix socket between the daemon and GUI/CLI.
 //! Same protocol as the Python version, so either CLI talks to either daemon.
+//! On Windows the same lines go over a named pipe (\\.\pipe\lconnect-<user>).
 
 use serde_json::{json, Map, Value};
-use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::{Path, PathBuf};
+use std::io::{BufRead, BufReader, Read, Write};
+#[cfg(unix)]
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 pub const SYSTEM_SOCKET: &str = "/run/lconnect/lconnect.sock";
 
+#[cfg(unix)]
 fn uid() -> u32 {
     unsafe { libc::getuid() }
 }
@@ -19,11 +22,105 @@ fn env(k: &str) -> Option<String> {
     std::env::var(k).ok().filter(|s| !s.is_empty())
 }
 
+#[cfg(unix)]
 fn writable(p: &Path) -> bool {
     let c = std::ffi::CString::new(p.as_os_str().as_encoded_bytes()).unwrap();
     unsafe { libc::access(c.as_ptr(), libc::W_OK) == 0 }
 }
 
+#[cfg(windows)]
+fn pipe_path() -> PathBuf {
+    let user: String = env("USERNAME").unwrap_or_default().chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').collect();
+    let name = if user.is_empty() { "lconnect".to_string() } else { format!("lconnect-{user}") };
+    PathBuf::from(format!(r"\\.\pipe\{name}"))
+}
+
+#[cfg(windows)]
+pub fn socket_candidates() -> Vec<PathBuf> {
+    let mut out = vec![];
+    if let Some(e) = env("LCONNECT_SOCKET") {
+        out.push(PathBuf::from(e));
+    }
+    out.push(pipe_path());
+    out
+}
+
+#[cfg(windows)]
+pub fn server_socket_path() -> PathBuf {
+    env("LCONNECT_SOCKET").map(PathBuf::from).unwrap_or_else(pipe_path)
+}
+
+/// The OS side of the channel: Unix sockets, or named pipes on Windows.
+#[cfg(unix)]
+mod sys {
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::path::Path;
+    pub type Conn = UnixStream;
+    pub type Listener = UnixListener;
+
+    pub fn exists(p: &Path) -> bool {
+        p.exists()
+    }
+    pub fn bind(p: &Path) -> std::io::Result<Listener> {
+        if let Some(dir) = p.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let old = unsafe { libc::umask(0o117) }; // socket mode 0660: owner and group
+        let listener = UnixListener::bind(p);
+        unsafe { libc::umask(old) };
+        listener
+    }
+    pub fn accept_all(l: Listener, mut each: impl FnMut(Conn) -> bool) {
+        for conn in l.incoming() {
+            let Ok(conn) = conn else { continue };
+            if !each(conn) {
+                break;
+            }
+        }
+    }
+    pub fn connect(p: &Path, timeout: std::time::Duration) -> std::io::Result<Conn> {
+        let s = UnixStream::connect(p)?;
+        let _ = s.set_read_timeout(Some(timeout));
+        let _ = s.set_write_timeout(Some(timeout));
+        Ok(s)
+    }
+    pub fn cleanup(p: &Path) {
+        let _ = std::fs::remove_file(p);
+    }
+}
+
+#[cfg(windows)]
+mod sys {
+    use interprocess::local_socket::{prelude::*, GenericFilePath, ListenerOptions};
+    use std::path::Path;
+    pub type Conn = interprocess::local_socket::Stream;
+    pub type Listener = interprocess::local_socket::Listener;
+
+    fn name(p: &Path) -> std::io::Result<interprocess::local_socket::Name<'static>> {
+        p.to_string_lossy().into_owned().to_fs_name::<GenericFilePath>()
+    }
+    /// A pipe "exists" when something listens on it; the connect test is cheap.
+    pub fn exists(p: &Path) -> bool {
+        name(p).and_then(Conn::connect).is_ok()
+    }
+    pub fn bind(p: &Path) -> std::io::Result<Listener> {
+        ListenerOptions::new().name(name(p)?).create_sync()
+    }
+    pub fn accept_all(l: Listener, mut each: impl FnMut(Conn) -> bool) {
+        for conn in l.incoming() {
+            let Ok(conn) = conn else { continue };
+            if !each(conn) {
+                break;
+            }
+        }
+    }
+    pub fn connect(p: &Path, _timeout: std::time::Duration) -> std::io::Result<Conn> {
+        Conn::connect(name(p)?)
+    }
+    pub fn cleanup(_p: &Path) {}
+}
+
+#[cfg(unix)]
 pub fn socket_candidates() -> Vec<PathBuf> {
     let mut out = vec![];
     if let Some(e) = env("LCONNECT_SOCKET") {
@@ -37,6 +134,7 @@ pub fn socket_candidates() -> Vec<PathBuf> {
     out
 }
 
+#[cfg(unix)]
 pub fn server_socket_path() -> PathBuf {
     if let Some(e) = env("LCONNECT_SOCKET") {
         return PathBuf::from(e);
@@ -62,44 +160,41 @@ pub struct IpcServer {
 impl IpcServer {
     pub fn start(dispatch: Dispatch) -> anyhow::Result<Self> {
         let path = server_socket_path();
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        if path.exists() {
+        if sys::exists(&path) {
             if IpcClient::new(Some(path.clone()), Duration::from_secs(1)).call("ping", Map::new()).is_ok() {
                 anyhow::bail!("another lconnect daemon is already listening on {}", path.display());
             }
-            let _ = std::fs::remove_file(&path);
+            sys::cleanup(&path);
         }
-        let old = unsafe { libc::umask(0o117) }; // socket mode 0660: owner and group
-        let listener = UnixListener::bind(&path);
-        unsafe { libc::umask(old) };
-        let listener = listener?;
+        let listener = sys::bind(&path)?;
         let stop = Arc::new(AtomicBool::new(false));
         let stop2 = stop.clone();
         std::thread::Builder::new().name("ipc".into()).spawn(move || {
-            for conn in listener.incoming() {
+            sys::accept_all(listener, |conn| {
                 if stop2.load(Ordering::SeqCst) {
-                    break;
+                    return false;
                 }
-                let Ok(conn) = conn else { continue };
                 let d = dispatch.clone();
                 let _ = std::thread::Builder::new().name("ipc-client".into()).spawn(move || handle(conn, d));
-            }
+                true
+            });
         })?;
         Ok(IpcServer { path, stop })
     }
 
     pub fn stop(&self) {
         self.stop.store(true, Ordering::SeqCst);
-        let _ = UnixStream::connect(&self.path); // wake the accept loop
-        let _ = std::fs::remove_file(&self.path);
+        let _ = sys::connect(&self.path, Duration::from_millis(200)); // wake the accept loop
+        sys::cleanup(&self.path);
     }
 }
 
-fn handle(conn: UnixStream, dispatch: Dispatch) {
-    let Ok(mut writer) = conn.try_clone() else { return };
-    let reader = BufReader::new(conn);
+fn handle(conn: sys::Conn, dispatch: Dispatch)
+where
+    for<'a> &'a sys::Conn: Read + Write,
+{
+    let mut writer = &conn;
+    let reader = BufReader::new(&conn);
     for line in reader.lines() {
         let Ok(line) = line else { break };
         let line = line.trim();
@@ -150,20 +245,18 @@ impl IpcClient {
         IpcClient { path, timeout }
     }
 
-    fn connect(&mut self) -> Result<UnixStream, IpcError> {
+    fn connect(&mut self) -> Result<sys::Conn, IpcError> {
         let paths = match &self.path {
             Some(p) => vec![p.clone()],
             None => socket_candidates(),
         };
         let mut last: Option<String> = None;
         for p in paths {
-            if !p.exists() {
+            if cfg!(unix) && !p.exists() {
                 continue;
             }
-            match UnixStream::connect(&p) {
+            match sys::connect(&p, self.timeout) {
                 Ok(s) => {
-                    let _ = s.set_read_timeout(Some(self.timeout));
-                    let _ = s.set_write_timeout(Some(self.timeout));
                     self.path = Some(p);
                     return Ok(s);
                 }
@@ -174,7 +267,8 @@ impl IpcClient {
     }
 
     pub fn call(&mut self, cmd: &str, args: Map<String, Value>) -> Result<Value, IpcError> {
-        let mut s = self.connect()?;
+        let s = self.connect()?;
+        let mut s = &s;
         let mut req = args;
         req.insert("cmd".into(), Value::String(cmd.into()));
         let mut text = serde_json::to_string(&Value::Object(req)).unwrap();

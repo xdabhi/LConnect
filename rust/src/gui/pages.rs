@@ -145,7 +145,12 @@ pub fn overview(ui: &mut Ui, sh: &mut Shared, t: &Tokens) {
             }
         }
         if !any {
-            w::muted(ui, t, "No Lian Li devices found. Check the USB cables and udev rules (see README).");
+            let hint = if cfg!(windows) {
+                "No Lian Li devices found. Check the USB cables, and that L-Connect 3 is fully closed (see WINDOWS.md)."
+            } else {
+                "No Lian Li devices found. Check the USB cables and udev rules (see README)."
+            };
+            w::muted(ui, t, hint);
         }
     });
 }
@@ -1068,6 +1073,16 @@ impl Settings {
                 let text = if sh.status.is_null() { "Daemon not connected".to_string() } else { format!("Daemon connected via {}", sh.socket) };
                 w::muted(ui, t, text);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    #[cfg(windows)]
+                    {
+                        if w::button(ui, "Don't start with Windows").clicked() {
+                            sh.autostart(false);
+                        }
+                        if w::button(ui, "Start with Windows").clicked() {
+                            sh.autostart(true);
+                        }
+                    }
+                    #[cfg(not(windows))]
                     if w::button(ui, "Start at login").clicked() {
                         sh.systemctl(&["enable", "--now", "lconnect.service"]);
                     }

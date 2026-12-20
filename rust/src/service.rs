@@ -153,6 +153,7 @@ impl Service {
         for sig in [signal_hook::consts::SIGTERM, signal_hook::consts::SIGINT] {
             signal_hook::flag::register(sig, Arc::clone(&term))?;
         }
+        #[cfg(unix)]
         signal_hook::flag::register(signal_hook::consts::SIGHUP, Arc::clone(&hup))?;
 
         self.scan();
@@ -713,7 +714,10 @@ impl Service {
                     }
                 }
             }
-            if self.wait(frame) {
+            // Nothing animated: the static colours are already on the devices, so wake
+            // less often (keeps the idle CPU near zero).
+            let streaming = targets.iter().any(|tg| matches!(tg.kind, "ledring" | "openrgb" | "nzxt") && effects::spec_animated(&tg.spec));
+            if self.wait(if streaming { frame } else { Duration::from_millis(200) }) {
                 break;
             }
         }

@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 #[derive(Parser)]
-#[command(name = "lconnect", version, about = "Lian Li fan, AIO LCD, screen and RGB control for Linux")]
+#[command(name = "lconnect", version, about = "Lian Li fan, AIO LCD, screen and RGB control for Linux and Windows")]
 struct Cli {
     #[arg(short, long, action = clap::ArgAction::Count, global = true)]
     verbose: u8,
@@ -154,6 +154,12 @@ enum Cmd {
         #[arg(long, value_name = "FILE")]
         write: Option<PathBuf>,
     },
+    /// start LConnect in the background when you sign in to Windows (on, off or status)
+    #[cfg(windows)]
+    Autostart {
+        #[arg(value_parser = ["on", "off", "status"])]
+        action: String,
+    },
     /// print the config file path or contents
     Config {
         #[arg(value_parser = ["path", "show"])]
@@ -179,7 +185,7 @@ fn call(cmd: &str, args: Map<String, Value>) -> Value {
     let mut c = IpcClient::new(None, Duration::from_secs(10));
     match c.call(cmd, args) {
         Ok(v) => v,
-        Err(IpcError::NotRunning(m)) => die(format!("{m}\nStart it with: systemctl --user start lconnect   (or: lconnect daemon)")),
+        Err(IpcError::NotRunning(m)) => die(format!("{m}\nStart it: {}", lconnect::platform::start_hint())),
         Err(e) => die(e),
     }
 }
@@ -598,7 +604,7 @@ fn cmd_mc3(target: String, mode: Option<String>, color: Option<String>, brightne
 
 fn cmd_memory_info(write: Option<PathBuf>) {
     let Some(info) = lconnect::sensors::dmi_memory_info("/sys/firmware/dmi/entries") else {
-        die("No memory speed in the SMBIOS tables (this needs root: sudo lconnect memory-info)")
+        die(if cfg!(windows) { "No memory speed in the SMBIOS tables" } else { "No memory speed in the SMBIOS tables (this needs root: sudo lconnect memory-info)" })
     };
     let text = py_json(&info);
     if let Some(path) = write {
@@ -790,8 +796,7 @@ fn main() {
             }
         }
         Cmd::Gui => {
-            let exe = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("lconnect-gui")));
-            let gui = exe.filter(|p| p.exists()).unwrap_or_else(|| PathBuf::from("lconnect-gui"));
+            let gui = lconnect::platform::sibling_exe("lconnect-gui").unwrap_or_else(|| PathBuf::from("lconnect-gui"));
             match std::process::Command::new(&gui).status() {
                 Ok(s) => std::process::exit(s.code().unwrap_or(0)),
                 Err(e) => die(format!("cannot start {}: {e} (this build may have no GUI)", gui.display())),
@@ -808,6 +813,14 @@ fn main() {
         Cmd::ZoneSize { target, zone, leds } => cmd_zone_size(target, zone, leds),
         Cmd::MemoryInfo { write } => cmd_memory_info(write),
         Cmd::Config { action } => cmd_config(&action),
+        #[cfg(windows)]
+        Cmd::Autostart { action } => match action.as_str() {
+            "status" => println!("{}", if lconnect::platform::autostart_enabled() { "on" } else { "off" }),
+            a => match lconnect::platform::set_autostart(a == "on") {
+                Ok(()) => println!("autostart {a}"),
+                Err(e) => die(e),
+            },
+        },
         Cmd::Diag { test_pattern, polls } => cmd_diag(test_pattern, polls),
     }
 }

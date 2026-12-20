@@ -1,4 +1,5 @@
-//! System sensors from hwmon, DRM sysfs, /proc and nvidia-smi.
+//! System sensors from hwmon, DRM sysfs, /proc and nvidia-smi (Linux), or from the
+//! Win32 counters, SMBIOS, NVML and the ACPI thermal zone (Windows).
 
 use parking_lot::Mutex;
 use serde_json::Value;
@@ -164,6 +165,16 @@ pub fn dmi_memory_speed(raw: &[u8]) -> Option<u32> {
 }
 
 /// Memory speed from the SMBIOS tables (readable by root only).
+#[cfg(windows)]
+pub fn dmi_memory_info(_root: &str) -> Option<Value> {
+    let speeds: Vec<u32> = crate::platform::win::smbios_structures(17).iter().filter_map(|raw| dmi_memory_speed(raw)).collect();
+    if speeds.is_empty() {
+        return None;
+    }
+    Some(serde_json::json!({"speed_mts": speeds.iter().max(), "modules": speeds.len()}))
+}
+
+#[cfg(not(windows))]
 pub fn dmi_memory_info(root: &str) -> Option<Value> {
     let mut speeds = vec![];
     for entry in glob_sorted(root, "17-", "") {
@@ -191,12 +202,20 @@ pub fn stored_memory_info() -> Option<Value> {
     None
 }
 
+#[cfg(unix)]
 pub fn which(bin: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path).map(|d| d.join(bin)).find(|p| {
         use std::os::unix::fs::PermissionsExt;
         p.metadata().map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0).unwrap_or(false)
     })
+}
+
+#[cfg(windows)]
+pub fn which(bin: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    let names = if bin.to_ascii_lowercase().ends_with(".exe") { vec![bin.to_string()] } else { vec![format!("{bin}.exe"), bin.to_string()] };
+    std::env::split_paths(&path).flat_map(|d| names.iter().map(move |n| d.join(n)).collect::<Vec<_>>()).find(|p| p.is_file())
 }
 
 struct NvidiaSmi {
@@ -232,8 +251,8 @@ impl NvidiaSmi {
 
 /// Run a command and return its stdout, or None on failure or timeout.
 pub fn run_with_timeout(bin: &Path, args: &[&str], timeout: Duration) -> Option<String> {
-    use std::process::{Command, Stdio};
-    let mut child = Command::new(bin).args(args).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    use std::process::Stdio;
+    let mut child = crate::platform::command(bin).args(args).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
     let deadline = Instant::now() + timeout;
     loop {
         match child.try_wait() {
@@ -250,6 +269,12 @@ pub fn run_with_timeout(bin: &Path, args: &[&str], timeout: Duration) -> Option<
     Some(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+#[cfg(windows)]
+fn cpu_times() -> Option<(u64, u64)> {
+    crate::platform::win::cpu_times()
+}
+
+#[cfg(not(windows))]
 fn cpu_times() -> Option<(u64, u64)> {
     let text = std::fs::read_to_string("/proc/stat").ok()?;
     let line = text.lines().next()?;
@@ -268,6 +293,13 @@ pub struct MemInfo {
     pub available: u64,
 }
 
+#[cfg(windows)]
+pub fn meminfo() -> Option<MemInfo> {
+    let (total, available) = crate::platform::win::meminfo()?;
+    Some(MemInfo { total, available })
+}
+
+#[cfg(not(windows))]
 pub fn meminfo() -> Option<MemInfo> {
     let text = std::fs::read_to_string("/proc/meminfo").ok()?;
     let get = |k: &str| -> Option<u64> {
@@ -279,6 +311,12 @@ pub fn meminfo() -> Option<MemInfo> {
     Some(MemInfo { total, available })
 }
 
+#[cfg(windows)]
+fn cpu_freq() -> Option<f64> {
+    crate::platform::win::cpu_freq()
+}
+
+#[cfg(not(windows))]
 fn cpu_freq() -> Option<f64> {
     let mut vals = vec![];
     for cpu in glob_sorted("/sys/devices/system/cpu", "cpu", "") {
@@ -302,6 +340,8 @@ pub struct Sensors {
     paths: Mutex<BTreeMap<String, Option<PathBuf>>>,
     mem_speed: Mutex<(Option<Instant>, Option<f64>)>,
     cpu_prev: Mutex<Option<(u64, u64)>>,
+    #[cfg(windows)]
+    zone: Mutex<Option<Option<crate::platform::win::ThermalZone>>>,
 }
 
 impl Sensors {
@@ -317,6 +357,8 @@ impl Sensors {
             paths: Mutex::new(BTreeMap::new()),
             mem_speed: Mutex::new((None, None)),
             cpu_prev: Mutex::new(cpu_times()),
+            #[cfg(windows)]
+            zone: Mutex::new(None),
         }
     }
 
@@ -348,6 +390,17 @@ impl Sensors {
         }
         if metric.starts_with("hwmon:") {
             return hwmon_get(metric).and_then(|p| read_milli(&p));
+        }
+        #[cfg(windows)]
+        match metric {
+            "gpu_temp" if crate::platform::win::nvml_available() => return crate::platform::win::gpu_temp(),
+            "gpu_load" if crate::platform::win::nvml_available() => return crate::platform::win::gpu_load(),
+            "cpu_temp" | "acpi" => {
+                let mut z = self.zone.lock();
+                let zone = z.get_or_insert_with(crate::platform::win::ThermalZone::open);
+                return zone.as_ref().and_then(|z| z.read());
+            }
+            _ => {}
         }
         match metric {
             "cpu_temp" | "gpu_temp" => {

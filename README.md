@@ -27,6 +27,10 @@ It has three parts: a background daemon that owns the USB devices, a Qt control 
 
 ## Install
 
+### Windows
+
+The Rust build (`rust/`) also runs on Windows 10/11 as one light background program with a tray icon, in place of L-Connect 3, NZXT CAM and TRCC. See [rust/WINDOWS.md](rust/WINDOWS.md).
+
 ### NixOS (flake)
 
 ```nix

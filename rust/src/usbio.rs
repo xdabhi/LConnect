@@ -54,6 +54,7 @@ impl UsbLocation {
 }
 
 /// Read the serial the kernel cached; avoids EP0 stalls on some panels.
+#[cfg(target_os = "linux")]
 fn sysfs_serial(dev: &Device<GlobalContext>) -> Option<String> {
     let ports = dev.port_numbers().ok()?;
     if ports.is_empty() {
@@ -63,6 +64,11 @@ fn sysfs_serial(dev: &Device<GlobalContext>) -> Option<String> {
     let s = std::fs::read_to_string(format!("/sys/bus/usb/devices/{}-{}/serial", dev.bus_number(), p)).ok()?;
     let s = s.trim().to_string();
     (!s.is_empty()).then_some(s)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn sysfs_serial(_dev: &Device<GlobalContext>) -> Option<String> {
+    None
 }
 
 pub fn locate(dev: &Device<GlobalContext>) -> UsbLocation {
@@ -94,19 +100,40 @@ pub fn find_all(ids: &[(u16, u16)]) -> Vec<Device<GlobalContext>> {
     if !usb_available() {
         return vec![];
     }
-    let Ok(list) = GlobalContext::default().devices() else { return vec![] };
+    let list = device_list();
     let mut found = vec![];
     // keep the order of `ids`, like pyusb's per-id find
     for &(vid, pid) in ids {
-        for dev in list.iter() {
-            if let Ok(d) = dev.device_descriptor() {
-                if d.vendor_id() == vid && d.product_id() == pid {
-                    found.push(dev.clone());
-                }
+        for (dev, dvid, dpid) in list.iter() {
+            if *dvid == vid && *dpid == pid {
+                found.push(dev.clone());
             }
         }
     }
     found
+}
+
+/// All USB devices with their ids. A hotplug scan asks for each kind of device in
+/// turn; listing the bus once per second instead of once per question keeps the
+/// scan cheap (on Windows every listing walks the whole device tree).
+type Listed = Vec<(Device<GlobalContext>, u16, u16)>;
+
+fn device_list() -> Listed {
+    use std::time::Instant;
+    static CACHE: parking_lot::Mutex<Option<(Instant, Listed)>> = parking_lot::Mutex::new(None);
+    let mut c = CACHE.lock();
+    if let Some((at, list)) = c.as_ref() {
+        if at.elapsed() < Duration::from_millis(1000) {
+            return list.clone();
+        }
+    }
+    let Ok(list) = GlobalContext::default().devices() else { return vec![] };
+    let out: Vec<_> = list
+        .iter()
+        .filter_map(|dev| dev.device_descriptor().ok().map(|d| (dev.clone(), d.vendor_id(), d.product_id())))
+        .collect();
+    *c = Some((Instant::now(), out.clone()));
+    out
 }
 
 fn transfer_type(dev: &Device<GlobalContext>, interface: u8, ep: u8) -> TransferType {
@@ -132,10 +159,25 @@ fn transfer_type(dev: &Device<GlobalContext>, interface: u8, ep: u8) -> Transfer
         .unwrap_or(TransferType::Bulk)
 }
 
-struct Open {
-    handle: DeviceHandle<GlobalContext>,
-    out_type: TransferType,
-    in_type: TransferType,
+enum Open {
+    Usb {
+        handle: DeviceHandle<GlobalContext>,
+        out_type: TransferType,
+        in_type: TransferType,
+    },
+    /// Windows: the interface is HID, so the bytes go out as HID reports.
+    #[cfg(windows)]
+    Hid(crate::hidwin::HidPort),
+}
+
+/// Which of the devices with this VID:PID `dev` is (0 for the first).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn index_of(dev: &Device<GlobalContext>, vid: u16, pid: u16) -> usize {
+    let ports = dev.port_numbers().unwrap_or_default();
+    find_all(&[(vid, pid)])
+        .iter()
+        .position(|d| d.bus_number() == dev.bus_number() && d.port_numbers().unwrap_or_default() == ports)
+        .unwrap_or(0)
 }
 
 /// One claimed interface with a (re-entrant) lock around every transaction.
@@ -170,7 +212,19 @@ impl UsbBulk {
     }
 
     fn open(&self, dev: &Device<GlobalContext>) -> UsbResult<Open> {
-        let handle = dev.open().map_err(|e| UsbError(format!("{}: cannot open ({e}). Check the udev rules and the lconnect group.", self.name)))?;
+        #[cfg(windows)]
+        {
+            let loc = &self.location;
+            if let Some(h) = crate::hidwin::HidPort::open(loc.vid, loc.pid, self.interface, index_of(dev, loc.vid, loc.pid), &self.name)? {
+                return Ok(Open::Hid(h));
+            }
+        }
+        let hint = if cfg!(windows) {
+            "It isn't a HID device, so Windows needs the WinUSB driver on it (Zadig), and L-Connect must be closed."
+        } else {
+            "Check the udev rules and the lconnect group."
+        };
+        let handle = dev.open().map_err(|e| UsbError(format!("{}: cannot open ({e}). {hint}", self.name)))?;
         if let Ok(true) = handle.kernel_driver_active(self.interface) {
             if handle.detach_kernel_driver(self.interface).is_ok() {
                 log::debug!("{}: detached kernel driver", self.name);
@@ -189,7 +243,7 @@ impl UsbBulk {
             ))
         })?;
         log::info!("{} opened at bus {} addr {}", self.name, dev.bus_number(), dev.address());
-        Ok(Open {
+        Ok(Open::Usb {
             handle,
             out_type: transfer_type(dev, self.interface, self.ep_out),
             in_type: transfer_type(dev, self.interface, self.ep_in),
@@ -203,8 +257,8 @@ impl UsbBulk {
 
     pub fn close(&self) {
         let _g = self.lock.lock();
-        if let Some(open) = self.inner.write().take() {
-            let _ = open.handle.release_interface(self.interface);
+        if let Some(Open::Usb { handle, .. }) = self.inner.write().take() {
+            let _ = handle.release_interface(self.interface);
         }
     }
 
@@ -216,8 +270,11 @@ impl UsbBulk {
         for dev in find_all(&[(loc.vid, loc.pid)]) {
             if dev.bus_number() == loc.bus && dev.port_numbers().unwrap_or_default() == loc.port_path {
                 let open = self.open(&dev)?;
-                for ep in [self.ep_out, self.ep_in] {
-                    let _ = open.handle.clear_halt(ep);
+                #[allow(irrefutable_let_patterns)]
+                if let Open::Usb { handle, .. } = &open {
+                    for ep in [self.ep_out, self.ep_in] {
+                        let _ = handle.clear_halt(ep);
+                    }
                 }
                 *self.inner.write() = Some(open);
                 return Ok(());
@@ -231,9 +288,14 @@ impl UsbBulk {
         let guard = self.inner.read();
         let open = guard.as_ref().ok_or_else(|| UsbError(format!("{}: not open", self.name)))?;
         let t = Duration::from_millis(timeout_ms);
-        let r = match open.out_type {
-            TransferType::Interrupt => open.handle.write_interrupt(self.ep_out, data, t),
-            _ => open.handle.write_bulk(self.ep_out, data, t),
+        let (handle, out_type) = match open {
+            Open::Usb { handle, out_type, .. } => (handle, *out_type),
+            #[cfg(windows)]
+            Open::Hid(h) => return h.write(data, &self.name),
+        };
+        let r = match out_type {
+            TransferType::Interrupt => handle.write_interrupt(self.ep_out, data, t),
+            _ => handle.write_bulk(self.ep_out, data, t),
         };
         r.map_err(|e| UsbError(format!("{}: write failed: {e}", self.name)))
     }
@@ -260,11 +322,16 @@ impl UsbBulk {
         let _g = self.lock.lock();
         let guard = self.inner.read();
         let open = guard.as_ref().ok_or_else(|| UsbError(format!("{}: not open", self.name)))?;
+        let (handle, in_type) = match open {
+            Open::Usb { handle, in_type, .. } => (handle, *in_type),
+            #[cfg(windows)]
+            Open::Hid(h) => return h.read(size, timeout_ms.max(1), &self.name),
+        };
         let mut buf = vec![0u8; size];
         let t = Duration::from_millis(timeout_ms.max(1));
-        let r = match open.in_type {
-            TransferType::Interrupt => open.handle.read_interrupt(self.ep_in, &mut buf, t),
-            _ => open.handle.read_bulk(self.ep_in, &mut buf, t),
+        let r = match in_type {
+            TransferType::Interrupt => handle.read_interrupt(self.ep_in, &mut buf, t),
+            _ => handle.read_bulk(self.ep_in, &mut buf, t),
         };
         match r {
             Ok(n) => {
