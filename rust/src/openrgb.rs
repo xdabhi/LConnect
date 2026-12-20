@@ -18,6 +18,7 @@ const REQUEST_CONTROLLER_DATA: u32 = 1;
 const REQUEST_PROTOCOL_VERSION: u32 = 40;
 const SET_CLIENT_NAME: u32 = 50;
 const DEVICE_LIST_UPDATED: u32 = 100;
+const RESIZE_ZONE: u32 = 1000;
 const UPDATE_LEDS: u32 = 1050;
 const SET_CUSTOM_MODE: u32 = 1100;
 /// Highest protocol version this client understands.
@@ -87,6 +88,23 @@ pub fn is_selected(dev: &Value, selectors: &[String]) -> bool {
     selectors.iter().any(|s| selector_matches(s, dev))
 }
 
+/// One zone of a controller. Motherboard ARGB headers are "resizable": OpenRGB
+/// can't tell how many LEDs hang off them, so they start at 0 until someone sets
+/// the count (min..=max).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Zone {
+    pub name: String,
+    pub leds: usize,
+    pub min: usize,
+    pub max: usize,
+}
+
+impl Zone {
+    pub fn resizable(&self) -> bool {
+        self.max > self.min
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Controller {
     pub index: u32,
@@ -94,7 +112,13 @@ pub struct Controller {
     pub type_name: String,
     pub leds: usize,
     pub zones: Vec<usize>,
+    pub zone_info: Vec<Zone>,
     pub modes: Vec<String>,
+}
+
+/// The key a zone's own effect sits under in a lighting spec's "regions".
+pub fn zone_part(index: usize) -> String {
+    format!("zone:{index}")
 }
 
 struct Reader<'a> {
@@ -155,10 +179,15 @@ pub fn parse_controller(index: u32, data: &[u8], version: u32) -> Result<Control
     }
     let num_zones = r.u16()?;
     let mut zones = vec![];
+    let mut zone_info = vec![];
     for _ in 0..num_zones {
-        r.string()?;
-        r.take(4 + 8)?; // type, leds min/max
-        zones.push(r.u32()? as usize);
+        let zname = r.string()?;
+        r.u32()?; // type
+        let min = r.u32()? as usize;
+        let max = r.u32()? as usize;
+        let leds = r.u32()? as usize;
+        zones.push(leds);
+        zone_info.push(Zone { name: zname, leds, min, max });
         let matrix_len = r.u16()? as usize;
         if matrix_len > 0 {
             r.take(matrix_len)?;
@@ -178,6 +207,7 @@ pub fn parse_controller(index: u32, data: &[u8], version: u32) -> Result<Control
         type_name: DEVICE_TYPES.get(dtype).copied().unwrap_or("unknown").to_string(),
         leds: num_leds,
         zones,
+        zone_info,
         modes,
     })
 }
@@ -372,6 +402,15 @@ impl OpenRgbBridge {
             .iter()
             .zip(c.labels())
             .map(|(d, label)| {
+                let zone_info: Vec<Value> = d
+                    .zone_info
+                    .iter()
+                    .map(|z| json!({"name": z.name, "leds": z.leds, "min": z.min, "max": z.max, "resizable": z.resizable()}))
+                    .collect();
+                // A device with several zones (a motherboard's headers) or a header whose
+                // LED count can be set gets one "part" per zone.
+                let parts: Vec<String> =
+                    if d.zone_info.len() > 1 || d.zone_info.iter().any(|z| z.resizable()) { (0..d.zone_info.len()).map(zone_part).collect() } else { vec![] };
                 json!({
                     "id": device_id(&label),
                     "name": d.name,
@@ -381,9 +420,47 @@ impl OpenRgbBridge {
                     "leds": d.leds,
                     "zones": if d.zones.is_empty() { vec![d.leds] } else { d.zones.clone() },
                     "modes": d.modes,
+                    "zone_info": zone_info,
+                    "parts": parts,
                 })
             })
             .collect()
+    }
+
+    /// Set how many LEDs a resizable zone has (a motherboard ARGB header). OpenRGB may
+    /// forget this when it restarts, so the daemon sends it again whenever it differs.
+    pub fn resize_zone(&self, dev_id: &str, zone: usize, size: usize) -> Result<(), String> {
+        if !self.connect() {
+            return Err(self.error().unwrap_or_else(|| "OpenRGB not reachable".into()));
+        }
+        let mut guard = self.conn.lock();
+        let Some(c) = guard.as_mut() else { return Err("OpenRGB not reachable".into()) };
+        let labels = c.labels();
+        let Some(pos) = labels.iter().position(|l| device_id(l) == dev_id) else { return Err(format!("{dev_id}: no such OpenRGB device")) };
+        let ctl = &c.controllers[pos];
+        let Some(z) = ctl.zone_info.get(zone) else { return Err(format!("{dev_id} has no zone {zone}")) };
+        if !z.resizable() {
+            return Err(format!("{dev_id}: zone '{}' has a fixed LED count ({})", z.name, z.leds));
+        }
+        let size = size.clamp(z.min, z.max);
+        if z.leds == size {
+            return Ok(());
+        }
+        let index = ctl.index;
+        let mut payload = Vec::with_capacity(8);
+        payload.extend_from_slice(&(zone as i32).to_le_bytes());
+        payload.extend_from_slice(&(size as i32).to_le_bytes());
+        log::info!("OpenRGB: {dev_id} zone '{}' set to {size} LEDs", z.name);
+        let res = c.send(index, RESIZE_ZONE, &payload).and_then(|_| {
+            // let the server finish, then read the new layout back
+            std::thread::sleep(Duration::from_millis(150));
+            c.load_controllers()
+        });
+        if let Err(e) = res {
+            self.fail(&mut guard, e);
+            return Err("OpenRGB connection lost".into());
+        }
+        Ok(())
     }
 
     pub fn show(&self, dev_id: &str, colors: &[Rgb]) {
@@ -465,5 +542,8 @@ mod tests {
         assert_eq!(c.modes, vec!["Direct"]);
         assert_eq!(c.zones, vec![8]);
         assert_eq!(c.leds, 8);
+        assert_eq!(c.zone_info, vec![Zone { name: "DRAM".into(), leds: 8, min: 0, max: 0 }]);
+        assert!(!c.zone_info[0].resizable());
+        assert!(Zone { name: "ARGB 1".into(), leds: 0, min: 0, max: 120 }.resizable());
     }
 }

@@ -584,6 +584,7 @@ impl Service {
         if config::truthy(o.get("enabled").or(Some(&json!(true)))) {
             let follow = config::truthy(o.get("follow_global").or(Some(&json!(true))));
             let selectors = config::openrgb_selectors(cfg);
+            self.apply_zone_sizes(cfg, &selectors);
             for d in self.bridge().devices() {
                 if !is_selected(&d, &selectors) {
                     continue; // only devices the user picked
@@ -597,6 +598,31 @@ impl Service {
         }
         out.retain(|t| config::truthy(Some(&t.spec)) && t.spec.s("effect") != Some("none"));
         out
+    }
+
+    /// Send OpenRGB the LED counts set for resizable zones (motherboard ARGB headers),
+    /// `openrgb.zone_sizes = {"openrgb:<device>": {"<zone index>": <leds>}}`, for the
+    /// devices LConnect controls. OpenRGB can forget them when it restarts.
+    fn apply_zone_sizes(&self, cfg: &Value, selectors: &[String]) {
+        let Some(sizes) = cfg.get("openrgb").and_then(|o| o.get("zone_sizes")).and_then(|z| z.as_object()).filter(|z| !z.is_empty()) else { return };
+        let bridge = self.bridge();
+        for d in bridge.devices() {
+            let id = d.s("id").unwrap_or("").to_string();
+            let Some(want) = sizes.get(&id).and_then(|w| w.as_object()) else { continue };
+            if !is_selected(&d, selectors) {
+                continue;
+            }
+            let zones = d.get("zone_info").and_then(|z| z.as_array()).cloned().unwrap_or_default();
+            for (k, v) in want {
+                let (Ok(zi), Some(n)) = (k.parse::<usize>(), config::num(v)) else { continue };
+                let Some(z) = zones.get(zi) else { continue };
+                if z.b("resizable") && z.get("leds").and_then(|l| l.as_u64()) != Some(n.max(0.0) as u64) {
+                    if let Err(e) = bridge.resize_zone(&id, zi, n.max(0.0) as usize) {
+                        self.set_error(&id, e);
+                    }
+                }
+            }
+        }
     }
 
     fn lighting_loop(self: &Arc<Self>) {
@@ -618,10 +644,10 @@ impl Service {
                 if tg.kind != "ledring" && tg.kind != "openrgb" {
                     continue;
                 }
-                if !effects::is_animated(tg.spec.s("effect").unwrap_or("")) && !force {
+                if !effects::spec_animated(&tg.spec) && !force {
                     continue;
                 }
-                let colors = effects::frame(&tg.spec, t, &tg.zones);
+                let colors = if tg.kind == "openrgb" { effects::zoned_frame(&tg.spec, t, &tg.zones) } else { effects::frame(&tg.spec, t, &tg.zones) };
                 if tg.kind == "openrgb" {
                     self.bridge().show(&tg.id, &colors);
                 } else {

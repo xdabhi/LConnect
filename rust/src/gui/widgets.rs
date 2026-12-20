@@ -425,7 +425,7 @@ impl LedPreview {
         let p = ui.painter_at(rect);
         p.rect_filled(rect, CornerRadius::same(8), t.canvas);
         let zones: Vec<usize> = if zones.is_empty() { vec![24] } else { zones.to_vec() };
-        let colors = effects::frame(spec, self.t0.elapsed().as_secs_f64(), &zones);
+        let colors = effects::zoned_frame(spec, self.t0.elapsed().as_secs_f64(), &zones);
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(40));
         let shown = &zones[..zones.len().min(8)];
         let n = shown.len() as f32;

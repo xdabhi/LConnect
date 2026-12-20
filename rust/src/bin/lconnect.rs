@@ -75,10 +75,25 @@ enum Cmd {
         brightness: i64,
         #[arg(short, long, default_value = "cw", value_parser = ["cw", "ccw"])]
         direction: String,
-        /// CL fans and HydroShift II: light only the hub, the outer ring or the pump ring
-        /// ('same' as the effect puts that part back on the whole-fan effect)
-        #[arg(short, long, default_value = "all", value_parser = ["all", "hub", "ring", "pump"])]
+        /// CL fans and HydroShift II: light only the hub, the outer ring or the pump ring.
+        /// OpenRGB devices: one zone, by number (zone:2) or name ("ARGB 1"); see `lconnect zones`.
+        /// ('same' as the effect puts that part back on the whole-device effect)
+        #[arg(short, long, default_value = "all")]
         part: String,
+    },
+    /// list the zones of OpenRGB devices (motherboard headers) and their LED counts
+    Zones {
+        /// OpenRGB device id/name (default: all OpenRGB devices)
+        target: Option<String>,
+    },
+    /// set how many LEDs hang off a resizable OpenRGB zone (a motherboard ARGB header)
+    ZoneSize {
+        /// OpenRGB device id/name
+        target: String,
+        /// zone number or name, as `lconnect zones` lists it
+        zone: String,
+        /// LED count ('auto' leaves it to OpenRGB)
+        leds: String,
     },
     /// choose what an LCD shows
     Screen {
@@ -315,20 +330,97 @@ fn cmd_fan(target: String, value: String, pump: bool, sensor: Option<String>) {
     });
 }
 
+/// The zone index `zone` names on an OpenRGB device: a number, "zone:<n>" or a zone name.
+fn zone_index(dev: &Value, zone: &str) -> Option<usize> {
+    let zones = dev.get("zone_info").and_then(|z| z.as_array()).cloned().unwrap_or_default();
+    let z = zone.trim();
+    let n = z.strip_prefix("zone:").unwrap_or(z).parse::<usize>().ok();
+    if let Some(i) = n.filter(|&i| i < zones.len()) {
+        return Some(i);
+    }
+    zones.iter().position(|q| q.s("name").map(|s| s.eq_ignore_ascii_case(z)).unwrap_or(false))
+}
+
+fn openrgb_devices(devices: &[Value], target: Option<&str>) -> Vec<Value> {
+    let ids = match target {
+        Some(t) => resolve_targets(devices, t, &["openrgb"]),
+        None => devices.iter().filter(|d| d.s("type") == Some("openrgb")).map(|d| d.s_or("id", "").to_string()).collect(),
+    };
+    devices.iter().filter(|d| d.s("type") == Some("openrgb") && ids.iter().any(|i| Some(i.as_str()) == d.s("id"))).cloned().collect()
+}
+
+fn cmd_zones(target: Option<String>) {
+    let st = call("status", Map::new());
+    let devices = st["devices"].as_array().cloned().unwrap_or_default();
+    let list = openrgb_devices(&devices, target.as_deref());
+    if list.is_empty() {
+        println!("No OpenRGB devices. Is OpenRGB running with its SDK server, and enabled in LConnect's settings?");
+        return;
+    }
+    let sizes = call("get_config", Map::new())["config"]["openrgb"]["zone_sizes"].clone();
+    for d in list {
+        let id = d.s_or("id", "");
+        let state = if d.b("controlled") { "controlled" } else { "not selected" };
+        println!("{id}  ({}, {state})", d.s_or("type_name", "?"));
+        for (i, z) in d.get("zone_info").and_then(|z| z.as_array()).into_iter().flatten().enumerate() {
+            let leds = z.get("leds").and_then(|v| v.as_u64()).unwrap_or(0);
+            let size = if z.b("resizable") {
+                let set = sizes.get(id).and_then(|m| m.get(i.to_string())).and_then(|v| v.as_u64());
+                let set = set.map(|n| format!(", LConnect sets {n}")).unwrap_or_default();
+                format!("{leds} LEDs (settable {}-{}{set})", txt(&z["min"]), txt(&z["max"]))
+            } else {
+                format!("{leds} LEDs")
+            };
+            println!("  zone:{i}  {:<28} {size}", z.s_or("name", "?"));
+        }
+    }
+}
+
+fn cmd_zone_size(target: String, zone: String, leds: String) {
+    update_config(|cfg, devices| {
+        let list = openrgb_devices(devices, Some(&target));
+        let auto = leds.trim().eq_ignore_ascii_case("auto");
+        let n: u64 = if auto { 0 } else { leds.trim().parse().unwrap_or_else(|_| die(format!("'{leds}' is not an LED count or 'auto'"))) };
+        for d in list {
+            let id = d.s_or("id", "").to_string();
+            let Some(zi) = zone_index(&d, &zone) else { die(format!("{id} has no zone '{zone}'; see `lconnect zones`")) };
+            let z = &d["zone_info"][zi];
+            if !z.b("resizable") && !auto {
+                die(format!("{id}: zone '{}' has a fixed LED count", z.s_or("name", "?")));
+            }
+            let max = z.get("max").and_then(|v| v.as_u64()).unwrap_or(0);
+            let o = child(child(child(cfg, "openrgb"), "zone_sizes"), &id).as_object_mut().unwrap();
+            if auto {
+                o.remove(&zi.to_string());
+            } else {
+                o.insert(zi.to_string(), json!(n.min(max)));
+                println!("{id} zone '{}': {} LEDs", z.s_or("name", "?"), n.min(max));
+            }
+            if !d.b("controlled") {
+                println!("note: {id} is not in openrgb.devices, so LConnect leaves it alone; add it in Settings or the config file");
+            }
+        }
+    });
+}
+
 fn cmd_light(target: String, effect: String, color: Vec<String>, speed: i64, brightness: i64, direction: String, part: String) {
     let colors = if color.is_empty() { vec!["#ff0000".to_string()] } else { color };
     let spec = json!({"effect": effect, "colors": colors, "speed": speed, "brightness": brightness, "direction": direction});
     if effect == "same" && part == "all" {
-        die("'same' only works with --part hub, ring or pump");
+        die("'same' only works with --part");
+    }
+    let fan_part = matches!(part.as_str(), "hub" | "ring" | "pump");
+    if !fan_part && (target == "all" || target == "*") && part != "all" {
+        die("a zone needs one OpenRGB device as the target; see `lconnect zones`");
     }
     // Put `spec` on one part of `entry`, or take that part's own effect away.
-    let set_part = |entry: &mut Value| {
+    let set_part = |entry: &mut Value, part: &str| {
         let regions = child(entry, "regions");
         let o = regions.as_object_mut().unwrap();
         if effect == "same" {
-            o.remove(&part);
+            o.remove(part);
         } else {
-            o.insert(part.clone(), spec.clone());
+            o.insert(part.to_string(), spec.clone());
         }
         if o.is_empty() {
             entry.as_object_mut().unwrap().remove("regions");
@@ -347,13 +439,19 @@ fn cmd_light(target: String, effect: String, color: Vec<String>, speed: i64, bri
                 }
                 for (_, entry) in light.as_object_mut().unwrap().iter_mut() {
                     if entry.is_object() {
-                        set_part(entry);
+                        set_part(entry, &part);
                     }
                 }
             }
             return;
         }
-        let kinds: &[&str] = if part == "all" { &["wireless", "lcd", "ledring", "openrgb"] } else { &["wireless"] };
+        let kinds: &[&str] = if part == "all" {
+            &["wireless", "lcd", "ledring", "openrgb"]
+        } else if fan_part {
+            &["wireless"]
+        } else {
+            &["openrgb"]
+        };
         for id in resolve_targets(devices, &target, kinds) {
             let dev = devices.iter().find(|d| d.s("id") == Some(id.as_str()));
             if let Some(d) = dev {
@@ -366,16 +464,17 @@ fn cmd_light(target: String, effect: String, color: Vec<String>, speed: i64, bri
                 continue;
             }
             let parts: Vec<String> = dev.and_then(|d| d.get("parts")).and_then(|p| p.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
-            if !parts.contains(&part) {
+            let key = if fan_part { Some(part.clone()) } else { dev.and_then(|d| zone_index(d, &part)).map(lconnect::openrgb::zone_part) };
+            let Some(key) = key.filter(|k| parts.contains(k)) else {
                 println!("note: {id} has no separate {part}, so it was left alone");
                 continue;
-            }
+            };
             let o = light.as_object_mut().unwrap();
             let entry = o.entry(id).or_insert_with(base);
             if !entry.is_object() {
                 *entry = base();
             }
-            set_part(entry);
+            set_part(entry, &key);
         }
     });
 }
@@ -697,6 +796,8 @@ fn main() {
             cmd_screen(target, mode, path, text, brightness, rotation, fps, background, dim, layout, font)
         }
         Cmd::Mc3 { target, mode, color, brightness, show, circulate, unit, model } => cmd_mc3(target, mode, color, brightness, show, circulate, unit, model),
+        Cmd::Zones { target } => cmd_zones(target),
+        Cmd::ZoneSize { target, zone, leds } => cmd_zone_size(target, zone, leds),
         Cmd::MemoryInfo { write } => cmd_memory_info(write),
         Cmd::Config { action } => cmd_config(&action),
         Cmd::Diag { test_pattern, polls } => cmd_diag(test_pattern, polls),

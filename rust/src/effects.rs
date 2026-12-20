@@ -350,6 +350,30 @@ pub fn part_spec(spec: &Value, part: &str) -> Value {
     s
 }
 
+/// True if the effect, or any part's own effect, moves.
+pub fn spec_animated(spec: &Value) -> bool {
+    is_animated(spec.s("effect").unwrap_or(""))
+        || spec.get("regions").and_then(|r| r.as_object()).map(|o| o.values().any(|p| is_animated(p.s("effect").unwrap_or("")))).unwrap_or(false)
+}
+
+/// A frame for a device made of zones (an OpenRGB motherboard's headers): the
+/// whole-device effect, with each zone that has its own entry under "regions"
+/// ("zone:0", "zone:1"...) drawn with that instead.
+pub fn zoned_frame(spec: &Value, t: f64, zones: &[usize]) -> Vec<Rgb> {
+    let whole = part_spec(spec, "");
+    let mut out = frame(&whole, t, zones);
+    let Some(regions) = spec.get("regions").and_then(|r| r.as_object()) else { return out };
+    let mut start = 0;
+    for (i, &n) in zones.iter().enumerate() {
+        if let Some(own) = regions.get(&format!("zone:{i}")).filter(|v| v.as_object().map(|o| !o.is_empty()).unwrap_or(false)) {
+            let colors = if own.s("effect") == Some("none") { vec![(0, 0, 0); n] } else { frame(own, t, &[n]) };
+            out[start..start + n].copy_from_slice(&colors);
+        }
+        start += n;
+    }
+    out
+}
+
 /// Length of one seamless loop of `spec`, or None when it doesn't move.
 pub fn loop_period(spec: &Value) -> Option<f64> {
     let effect = spec.s("effect").unwrap_or("static");
@@ -446,6 +470,17 @@ mod tests {
             assert!(!frames.is_empty() && interval >= 10);
         }
         assert_eq!(hsv(0.0, 1.0, 1.0), (255, 0, 0));
+        // a zone with its own effect and brightness, the rest on the whole-device one
+        let spec = json!({"effect": "static", "colors": ["#ffffff"], "brightness": 100,
+            "regions": {"zone:1": {"effect": "static", "colors": ["#ffffff"], "brightness": 20}}});
+        let out = zoned_frame(&spec, 0.0, &[2, 3, 1]);
+        assert_eq!(out.len(), 6);
+        assert_eq!(out[0], (255, 255, 255));
+        assert_eq!(out[2], (51, 51, 51));
+        assert_eq!(out[4], (51, 51, 51));
+        assert_eq!(out[5], (255, 255, 255));
+        assert!(!spec_animated(&spec));
+        assert!(spec_animated(&json!({"effect": "static", "regions": {"zone:0": {"effect": "rainbow"}}})));
         assert_eq!(period_seconds(100.0), 0.75);
     }
 }

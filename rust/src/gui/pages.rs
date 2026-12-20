@@ -488,6 +488,9 @@ pub struct Lighting {
     whole: Value,
     /// Parts with their own effect.
     regions: serde_json::Map<String, Value>,
+    /// LED count typed for the OpenRGB zone being edited (resizable zones only).
+    zone_leds: i64,
+    zone_leds_for: Option<(String, String, u64)>,
 }
 
 impl Lighting {
@@ -550,6 +553,8 @@ impl Lighting {
 
     pub fn ui(&mut self, ui: &mut Ui, sh: &mut Shared, t: &Tokens) {
         let mut targets: Vec<(String, Vec<usize>, Vec<String>, bool)> = vec![("*".into(), vec![24, 24, 24], vec![], false)];
+        // OpenRGB zones per target: (name, leds, min, max, resizable)
+        let mut zone_infos: Vec<Vec<(String, u64, u64, u64, bool)>> = vec![vec![]];
         let mut labels = vec!["All devices (global)".to_string()];
         for d in sh.devices() {
             let zones: Vec<usize> = d.get("zones").and_then(|z| z.as_array()).map(|a| a.iter().filter_map(|n| n.as_u64()).map(|n| n as usize).collect()).unwrap_or_default();
@@ -570,6 +575,19 @@ impl Lighting {
             let old_service = sent.is_none() && !parts.is_empty();
             labels.push(format!("{}  ·  {kind}", d.s_or("display", "?")));
             targets.push((d.s_or("id", "").to_string(), zones, parts, old_service));
+            zone_infos.push(
+                d.get("zone_info")
+                    .and_then(|z| z.as_array())
+                    .map(|a| {
+                        a.iter()
+                            .map(|z| {
+                                let n = |k: &str| z.get(k).and_then(|v| v.as_u64()).unwrap_or(0);
+                                (z.s_or("name", "?").to_string(), n("leds"), n("min"), n("max"), z.b("resizable"))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+            );
         }
         // The global effect can set parts too, for every fan that has them.
         let mut all_parts: Vec<String> = Vec::new();
@@ -582,7 +600,16 @@ impl Lighting {
         targets[0].2 = all_parts;
         self.row = self.row.min(targets.len() - 1);
         let (dev_id, zones, parts, old_service) = targets[self.row].clone();
-        let layout = (!parts.is_empty()).then(|| {
+        let zinfo = zone_infos[self.row].clone();
+        let is_zones = parts.iter().any(|p| p.starts_with("zone:"));
+        let part_label = |key: &str| -> String {
+            if let Some(i) = key.strip_prefix("zone:").and_then(|i| i.parse::<usize>().ok()) {
+                return zinfo.get(i).map(|z| z.0.clone()).unwrap_or_else(|| format!("Zone {i}"));
+            }
+            effects::PARTS.iter().find(|p| p.0 == key).map(|p| p.1.to_string()).unwrap_or_else(|| key.to_string())
+        };
+        let whole_word = if is_zones { "device" } else { "fan" };
+        let layout = (!parts.is_empty() && !is_zones).then(|| {
             let pump = parts.iter().any(|p| p == "pump");
             let fans = if dev_id == "*" { zones.len() } else { zones.len().saturating_sub(usize::from(pump)) };
             effects::ClLayout { pump, fans }
@@ -598,6 +625,7 @@ impl Lighting {
         if !self.part.is_empty() && !parts.contains(&self.part) {
             self.switch_part("");
         }
+        let zone_sel = self.part.strip_prefix("zone:").and_then(|i| i.parse::<usize>().ok()).and_then(|i| zinfo.get(i).cloned().map(|z| (i, z)));
         ui.horizontal_top(|ui| {
             target_list(ui, t, "light_targets", &labels, &mut self.row, 280.0);
             ui.vertical(|ui| {
@@ -613,19 +641,21 @@ impl Lighting {
                         });
                     }
                     if !parts.is_empty() {
-                        w::form_row(ui, t, "Part", |ui| {
-                            let mut pick = None;
-                            if ui.selectable_label(self.part.is_empty(), "Whole fan").clicked() {
-                                pick = Some(String::new());
-                            }
-                            for (key, label) in effects::PARTS {
-                                if parts.iter().any(|p| p == key) && ui.selectable_label(self.part == *key, *label).clicked() {
-                                    pick = Some(key.to_string());
+                        w::form_row(ui, t, if is_zones { "Zone" } else { "Part" }, |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                let mut pick = None;
+                                if ui.selectable_label(self.part.is_empty(), format!("Whole {whole_word}")).clicked() {
+                                    pick = Some(String::new());
                                 }
-                            }
-                            if let Some(p) = pick.filter(|p| *p != self.part) {
-                                self.switch_part(&p);
-                            }
+                                for key in &parts {
+                                    if ui.selectable_label(self.part == *key, part_label(key)).clicked() {
+                                        pick = Some(key.clone());
+                                    }
+                                }
+                                if let Some(p) = pick.filter(|p| *p != self.part) {
+                                    self.switch_part(&p);
+                                }
+                            });
                         });
                         if old_service {
                             w::form_row(ui, t, "", |ui| {
@@ -645,7 +675,7 @@ impl Lighting {
                     if !self.part.is_empty() {
                         let mut same = !self.regions.contains_key(&self.part);
                         w::form_row(ui, t, "", |ui| {
-                            if ui.checkbox(&mut same, "Same as the whole fan").changed() {
+                            if ui.checkbox(&mut same, format!("Same as the whole {whole_word}")).changed() {
                                 if same {
                                     self.regions.remove(&self.part);
                                     let whole = self.whole.clone();
@@ -658,9 +688,36 @@ impl Lighting {
                         });
                         editable = !same;
                     }
+                    // A motherboard ARGB header: OpenRGB can't tell how many LEDs are on it.
+                    if let Some((zi, (_, leds, min, max, true))) = zone_sel.clone() {
+                        let set = sh.cfg.get("openrgb").and_then(|o| o.get("zone_sizes")).and_then(|z| z.get(&dev_id)).and_then(|z| z.get(zi.to_string())).and_then(|v| v.as_u64());
+                        let key = (dev_id.clone(), self.part.clone(), sh.config_gen);
+                        if self.zone_leds_for.as_ref() != Some(&key) {
+                            self.zone_leds = set.unwrap_or(leds) as i64;
+                            self.zone_leds_for = Some(key);
+                        }
+                        w::form_row(ui, t, "LEDs", |ui| {
+                            ui.add(egui::DragValue::new(&mut self.zone_leds).range(min as i64..=max as i64));
+                        });
+                        if leds == 0 && set.is_none() {
+                            w::form_row(ui, t, "", |ui| {
+                                ui.set_max_width(420.0);
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new("OpenRGB doesn't know how many LEDs are on this header, so it sends none. Set the count (a guess on the high side is fine), then Apply.")
+                                            .small()
+                                            .color(t.muted),
+                                    )
+                                    .wrap(),
+                                );
+                            });
+                        }
+                    }
                     ui.add_enabled_ui(editable, |ui| {
                         let mut effects: Vec<(String, String)> = w::pairs(effects::EFFECTS);
-                        effects.push(("none".into(), "Don't control".into()));
+                        if !self.part.starts_with("zone:") {
+                            effects.push(("none".into(), "Don't control".into()));
+                        }
                         w::form_row(ui, t, "Effect", |ui| {
                             w::combo(ui, "light_effect", &mut self.effect, &effects, 220.0);
                         });
@@ -696,6 +753,10 @@ impl Lighting {
                     let apply = w::primary_button(ui, t, "Apply").clicked();
                     let all = w::button(ui, "Apply to all devices").clicked();
                     if apply || all {
+                        if let Some((zi, (_, _, _, _, true))) = zone_sel.clone() {
+                            let sizes = config::child(config::child(config::child(&mut sh.cfg, "openrgb"), "zone_sizes"), &dev_id);
+                            sizes.as_object_mut().unwrap().insert(zi.to_string(), json!(self.zone_leds.max(0)));
+                        }
                         let spec = self.spec();
                         let light = config::child(&mut sh.cfg, "lighting");
                         let o = light.as_object_mut().unwrap();
