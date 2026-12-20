@@ -1,0 +1,65 @@
+--- a/Controllers/NZXTHue2Controller/NZXTHue2ControllerDetect.cpp
++++ b/Controllers/NZXTHue2Controller/NZXTHue2ControllerDetect.cpp
+@@ -33,6 +33,7 @@
+ #define NZXT_RGB_FAN_CONTROLLER7_PID            0x201F
+ #define NZXT_RGB_FAN_CONTROLLER8_PID            0x2022
+ #define NZXT_RGB_FAN_CONTROLLER9_PID            0x201B
++#define NZXT_N7_B850_PID                        0x2026
+ #define NZXT_RGB_CONTROLLER_1_PID               0x2012
+ #define NZXT_RGB_CONTROLLER_2_PID               0x2021
+ #define NZXT_SMART_DEVICE_V2_1_PID              0x200D
+@@ -116,6 +117,7 @@
+ REGISTER_HID_DETECTOR("NZXT RGB & Fan Controller",          DetectNZXTFanController6Channel, NZXT_VID, NZXT_RGB_FAN_CONTROLLER7_PID);
+ REGISTER_HID_DETECTOR("NZXT RGB & Fan Controller 2024",     DetectNZXTFanController6Channel, NZXT_VID, NZXT_RGB_FAN_CONTROLLER8_PID);
+ REGISTER_HID_DETECTOR("NZXT B650E Motherboard",             DetectNZXTFanController6Channel, NZXT_VID, NZXT_RGB_FAN_CONTROLLER9_PID);
++REGISTER_HID_DETECTOR("NZXT N7 B850 Motherboard",           DetectNZXTFanController6Channel, NZXT_VID, NZXT_N7_B850_PID);
+ REGISTER_HID_DETECTOR("NZXT Hue 2",                         DetectNZXTHue2,                  NZXT_VID, NZXT_HUE_2_PID);
+ REGISTER_HID_DETECTOR("NZXT Hue 2 Ambient",                 DetectNZXTHue2Ambient,           NZXT_VID, NZXT_HUE_2_AMBIENT_PID);
+ REGISTER_HID_DETECTOR("NZXT Hue 2 Motherboard",             DetectNZXTHue2Motherboard,       NZXT_VID, NZXT_MOTHERBOARD_DEVICE_PID);
+--- a/Controllers/NZXTHue2Controller/RGBController_NZXTHue2.cpp
++++ b/Controllers/NZXTHue2Controller/RGBController_NZXTHue2.cpp
+@@ -273,6 +273,16 @@
+     unsigned short pid = controller->GetPID();
+ 
+     /*-------------------------------------------------*\
++    | Keep LED counts set by hand (ResizeZone) and      |
++    | rebuild everything else, as this also runs from   |
++    | DeviceConfigureZone                               |
++    \*-------------------------------------------------*/
++    std::vector<zone> old_zones = zones;
++    zones.clear();
++    leds.clear();
++    colors.clear();
++
++    /*-------------------------------------------------*\
+     | Set up zones                                      |
+     \*-------------------------------------------------*/
+     for(unsigned int zone_idx = 0; zone_idx < controller->GetNumRGBChannels(); zone_idx++)
+@@ -312,7 +322,27 @@
+         new_zone->leds_max      = 40;
+         new_zone->leds_count    = controller->channel_leds[zone_idx];
+ 
++        /*---------------------------------------------*\
++        | Plain ARGB strips on a motherboard header are |
++        | not detected, so let the LED count be set     |
++        \*---------------------------------------------*/
++        new_zone->flags         = ZONE_FLAG_MANUALLY_CONFIGURABLE_SIZE;
++
++        if(zone_idx < old_zones.size())
++        {
++            new_zone->flags        |= old_zones[zone_idx].flags;
++            new_zone->display_name  = old_zones[zone_idx].display_name;
++            new_zone->modes         = old_zones[zone_idx].modes;
++            new_zone->active_mode   = old_zones[zone_idx].active_mode;
++
++            if(old_zones[zone_idx].flags & ZONE_FLAG_MANUALLY_CONFIGURED_SIZE)
++            {
++                new_zone->leds_count = old_zones[zone_idx].leds_count;
++            }
++        }
++
+         zones.push_back(*new_zone);
++        delete new_zone;
+     }
+ 
+     /*-------------------------------------------------*\

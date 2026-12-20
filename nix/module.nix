@@ -68,6 +68,19 @@ in
       '';
     };
 
+    openrgbNzxtN7B850 = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = ''
+        Build OpenRGB with the NZXT N7 B850 motherboard's RGB controller
+        (USB 1e71:2026) added to its NZXT Hue 2 driver (the one OpenRGB uses
+        for the N7 B650E, 1e71:201b), and lets that driver take an LED count for
+        plain ARGB strips it cannot detect. OpenRGB 1.1 doesn't list this board, so
+        its ARGB/RGB headers don't show up otherwise. OpenRGB is then built
+        from source. Only applied to OpenRGB 1.1.
+      '';
+    };
+
     openrgbDisabledDetectors = lib.mkOption {
       type = lib.types.listOf lib.types.str;
       default = [ "Lian Li Universal Screen" ];
@@ -88,6 +101,13 @@ in
     users.users.${cfg.user}.extraGroups = [ "lconnect" ];
 
     services.hardware.openrgb.enable = lib.mkIf cfg.openrgb (lib.mkDefault true);
+    services.hardware.openrgb.package = lib.mkIf (cfg.openrgbNzxtN7B850 && lib.versions.majorMinor pkgs.openrgb.version == "1.1") (
+      pkgs.openrgb.overrideAttrs (old: {
+        patches = (old.patches or [ ]) ++ [ ./patches/openrgb-nzxt-n7-b850.patch ];
+      })
+    );
+    warnings = lib.optional (cfg.openrgbNzxtN7B850 && lib.versions.majorMinor pkgs.openrgb.version != "1.1")
+      "services.lconnect.openrgbNzxtN7B850: the patch is for OpenRGB 1.1, but nixpkgs has ${pkgs.openrgb.version}; OpenRGB was left unpatched.";
 
     systemd.services.openrgb = lib.mkIf (config.services.hardware.openrgb.enable && cfg.openrgbDisabledDetectors != [ ]) {
       environment.XDG_CONFIG_HOME = "/var/lib"; # settings in /var/lib/OpenRGB/OpenRGB.json
