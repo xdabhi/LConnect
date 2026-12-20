@@ -82,3 +82,16 @@ def test_render_rotation():
     img = render.render_dashboard(size, {"metrics": ["cpu_temp", "gpu_temp"]}, {"cpu_temp": 50})
     assert render.to_native(img, 90).size == (480, 1920)
     assert render.render_clock((480, 480), {}).size == (480, 480)
+
+
+def test_zoned_frame_dims_one_zone():
+    from lconnect import effects
+
+    spec = {"effect": "static", "colors": ["#ffffff"], "brightness": 100,
+            "regions": {"zone:1": {"effect": "static", "colors": ["#ffffff"], "brightness": 20}}}
+    out = effects.zoned_frame(spec, 0.0, [2, 3, 1])
+    assert len(out) == 6
+    assert out[0] == (255, 255, 255) and out[5] == (255, 255, 255)
+    assert out[2] == out[4] == (51, 51, 51)
+    assert not effects.spec_animated(spec)
+    assert effects.spec_animated({"effect": "static", "regions": {"zone:0": {"effect": "rainbow"}}})

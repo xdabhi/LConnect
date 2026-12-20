@@ -19,6 +19,24 @@ except ImportError:  # pragma: no cover - optional dependency
     RGBColor = None
 
 
+def zone_part(index: int) -> str:
+    """The key a zone's own effect sits under in a lighting spec's "regions"."""
+    return f"zone:{index}"
+
+
+def _zone_info(dev) -> list[dict]:
+    """Name, LED count and settable range of each zone. Motherboard ARGB headers are
+    "resizable": OpenRGB can't tell how many LEDs hang off them, so they start at 0."""
+    raw = getattr(getattr(dev, "data", None), "zones", None) or []
+    out = []
+    for i, z in enumerate(getattr(dev, "zones", None) or []):
+        r = raw[i] if i < len(raw) else None
+        lo = int(getattr(r, "leds_min", len(z.leds)) or 0)
+        hi = int(getattr(r, "leds_max", len(z.leds)) or 0)
+        out.append({"name": getattr(z, "name", f"Zone {i}"), "leds": len(z.leds), "min": lo, "max": hi, "resizable": hi > lo})
+    return out
+
+
 def device_id(name: str) -> str:
     return f"openrgb:{name}"
 
@@ -135,6 +153,9 @@ class OpenRGBBridge:
                         "leds": len(d.leds),
                         "zones": [len(z.leds) for z in d.zones] or [len(d.leds)],
                         "modes": [m.name for m in d.modes],
+                        "zone_info": (zi := _zone_info(d)),
+                        # one "part" per zone for motherboards and resizable ARGB headers
+                        "parts": [zone_part(i) for i in range(len(zi))] if len(zi) > 1 or any(z["resizable"] for z in zi) else [],
                     }
                     for d, label in zip(devs, unique_labels([d.name for d in devs]))
                 ]
@@ -153,6 +174,33 @@ class OpenRGBBridge:
         self.error = f"OpenRGB connection lost ({exc})"
         log.warning(self.error)
         self.disconnect()
+
+    def resize_zone(self, dev_id: str, zone: int, size: int) -> None:
+        """Set how many LEDs a resizable zone (a motherboard ARGB header) has. OpenRGB
+        may forget this when it restarts, so the daemon sends it again when it differs."""
+        if not self.connect():
+            raise RuntimeError(self.error or "OpenRGB not reachable")
+        with self._lock:
+            dev = self._find(dev_id)
+            if dev is None:
+                raise RuntimeError(f"{dev_id}: no such OpenRGB device")
+            info = _zone_info(dev)
+            if not 0 <= zone < len(info):
+                raise RuntimeError(f"{dev_id} has no zone {zone}")
+            z = info[zone]
+            if not z["resizable"]:
+                raise RuntimeError(f"{dev_id}: zone '{z['name']}' has a fixed LED count ({z['leds']})")
+            size = max(z["min"], min(z["max"], int(size)))
+            if z["leds"] == size:
+                return
+            log.info("OpenRGB: %s zone '%s' set to %d LEDs", dev_id, z["name"], size)
+            try:
+                dev.zones[zone].resize(size)
+                dev.update()
+                self._direct.discard(dev_id)
+            except Exception as exc:  # noqa: BLE001
+                self._fail(exc)
+                raise RuntimeError("OpenRGB connection lost") from exc
 
     def show(self, dev_id: str, colors: list[tuple[int, int, int]]) -> None:
         if not self.connect():

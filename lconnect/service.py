@@ -366,12 +366,35 @@ class Service:
         if cfg.get("openrgb", {}).get("enabled", True):
             follow = cfg.get("openrgb", {}).get("follow_global", True)
             selectors = cfgmod.openrgb_selectors(cfg)
+            self._apply_zone_sizes(cfg, selectors)
             for d in self.openrgb.devices():
                 if not is_selected(d, selectors):
                     continue  # only devices the user picked
                 spec = light.get(d["id"]) or (light.get("*") if follow else None)
                 out.append(("openrgb", d["id"], d["zones"], copy.deepcopy(spec) if spec else None))
         return [t for t in out if t[3] and t[3].get("effect") != "none"]
+
+    def _apply_zone_sizes(self, cfg: dict, selectors: list) -> None:
+        """Send OpenRGB the LED counts set for resizable zones (motherboard ARGB
+        headers): zone_sizes = {"openrgb:<device>": {"<zone index>": <leds>}}."""
+        sizes = cfg.get("zone_sizes") or {}
+        if not sizes:
+            return
+        for d in self.openrgb.devices():
+            want = sizes.get(d["id"])
+            if not isinstance(want, dict) or not is_selected(d, selectors):
+                continue
+            info = d.get("zone_info") or []
+            for k, v in want.items():
+                try:
+                    zi, n = int(k), max(0, int(v))
+                except (TypeError, ValueError):
+                    continue
+                if zi < len(info) and info[zi]["resizable"] and info[zi]["leds"] != n:
+                    try:
+                        self.openrgb.resize_zone(d["id"], zi, n)
+                    except RuntimeError as exc:
+                        self.errors[d["id"]] = str(exc)
 
     def _lighting_loop(self) -> None:
         last_static = 0.0
@@ -395,9 +418,9 @@ class Service:
             for kind, dev_id, zones, spec in targets:
                 if kind not in ("ledring", "openrgb"):
                     continue
-                if spec.get("effect") not in effects.ANIMATED and not force:
+                if not effects.spec_animated(spec) and not force:
                     continue
-                colors = effects.frame(spec, t, zones)
+                colors = effects.zoned_frame(spec, t, zones) if kind == "openrgb" else effects.frame(spec, t, zones)
                 try:
                     if kind == "ledring" and dev_id in self.rings:
                         self.rings[dev_id].show(colors)

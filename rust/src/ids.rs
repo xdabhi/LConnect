@@ -42,3 +42,7 @@ pub const US88_LED_COUNT: usize = 60;
 /// Thermalright digital LED controllers (MC-3 Digital RAM cooler): HID, 64-byte
 /// reports, OUT 0x02 / IN 0x81.
 pub const THERMALRIGHT_LED_ID: (u16, u16) = (0x0416, 0x8001);
+
+/// RGB controller on NZXT motherboards (N7 B850): HID, 512-byte reports,
+/// OUT 0x02 / IN 0x81. See devices/nzxt.rs.
+pub const NZXT_BOARD_RGB_IDS: &[((u16, u16), &str)] = &[((0x1E71, 0x2026), "NZXT N7 B850")];

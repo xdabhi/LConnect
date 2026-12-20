@@ -88,6 +88,12 @@ LConnect only touches the OpenRGB devices you pick; nothing is selected until yo
 - an exact OpenRGB device name
 
 A list saved from the GUI takes precedence over the NixOS option. Devices you don't pick keep whatever OpenRGB (or its profile) gives them.
+
+### Motherboard headers (zones)
+
+OpenRGB shows a motherboard as one device with a zone per header. In LConnect each zone can take its own effect and brightness (Lighting → the device → Zone), so you can dim one ARGB strip and leave the rest alone. OpenRGB can't tell how many LEDs a plain ARGB strip has, so those headers start at 0 LEDs: set the count in the Zone's LEDs field (or `lconnect zone-size DEVICE "ZONE" N`); LConnect sends it to OpenRGB again whenever OpenRGB restarts. The counts live under `zone_sizes` in the config. `lconnect zones` lists the zones.
+
+**NZXT N7 B850:** LConnect drives this board's RGB controller (USB `1e71:2026`) itself; OpenRGB 1.1 doesn't know it, and its NZXT driver speaks an older protocol this chip ignores. It shows up in Lighting as "NZXT N7 B850 RGB" with zones Channel 1 to 6. Channels start at 0 LEDs and LConnect doesn't touch them until you set a count (NZXT CAM uses 96 for a 12-strip ARGB sleeve; up to 169).
 - If a panel was switched to **desktop (virtual monitor) mode** in L-Connect, power-cycle it to return to normal mode.
 
 ## Using it

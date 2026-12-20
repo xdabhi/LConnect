@@ -68,6 +68,17 @@ in
       '';
     };
 
+    openrgbNzxtN7B850 = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      visible = false;
+      description = ''
+        No longer used: LConnect drives the NZXT N7 B850's RGB controller
+        (USB 1e71:2026) itself. OpenRGB's NZXT driver speaks an older protocol
+        that this chip ignores, so OpenRGB is left unpatched.
+      '';
+    };
+
     openrgbDisabledDetectors = lib.mkOption {
       type = lib.types.listOf lib.types.str;
       default = [ "Lian Li Universal Screen" ];
@@ -88,6 +99,8 @@ in
     users.users.${cfg.user}.extraGroups = [ "lconnect" ];
 
     services.hardware.openrgb.enable = lib.mkIf cfg.openrgb (lib.mkDefault true);
+    warnings = lib.optional cfg.openrgbNzxtN7B850
+      "services.lconnect.openrgbNzxtN7B850 does nothing any more: LConnect drives the NZXT N7 B850's RGB itself. Remove the line.";
 
     systemd.services.openrgb = lib.mkIf (config.services.hardware.openrgb.enable && cfg.openrgbDisabledDetectors != [ ]) {
       environment.XDG_CONFIG_HOME = "/var/lib"; # settings in /var/lib/OpenRGB/OpenRGB.json

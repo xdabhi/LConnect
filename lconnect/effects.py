@@ -84,6 +84,28 @@ def _pick(cols: list[RGB], x: float) -> RGB:
     return _mix(cols[i % n], cols[(i + 1) % n], pos - i)
 
 
+def spec_animated(spec: dict) -> bool:
+    """True if the effect, or any part's own effect, moves."""
+    regions = spec.get("regions") or {}
+    return spec.get("effect") in ANIMATED or any(isinstance(p, dict) and p.get("effect") in ANIMATED for p in regions.values())
+
+
+def zoned_frame(spec: dict, t: float, zones: list[int]) -> list[RGB]:
+    """A frame for a device made of zones (an OpenRGB motherboard's headers): the
+    whole-device effect, with each zone that has its own entry under "regions"
+    ("zone:0", "zone:1"...) drawn with that instead."""
+    whole = {k: v for k, v in spec.items() if k != "regions"}
+    out = frame(whole, t, zones)
+    regions = spec.get("regions") or {}
+    start = 0
+    for i, n in enumerate(zones):
+        own = regions.get(f"zone:{i}")
+        if isinstance(own, dict) and own:
+            out[start:start + n] = [(0, 0, 0)] * n if own.get("effect") == "none" else frame(own, t, [n])
+        start += n
+    return out
+
+
 def frame(spec: dict, t: float, zones: list[int]) -> list[RGB]:
     effect = spec.get("effect", "static")
     cols = _palette(spec)
