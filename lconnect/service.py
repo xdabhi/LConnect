@@ -376,8 +376,8 @@ class Service:
 
     def _apply_zone_sizes(self, cfg: dict, selectors: list) -> None:
         """Send OpenRGB the LED counts set for resizable zones (motherboard ARGB
-        headers): openrgb.zone_sizes = {"openrgb:<device>": {"<zone index>": <leds>}}."""
-        sizes = cfg.get("openrgb", {}).get("zone_sizes") or {}
+        headers): zone_sizes = {"openrgb:<device>": {"<zone index>": <leds>}}."""
+        sizes = cfg.get("zone_sizes") or {}
         if not sizes:
             return
         for d in self.openrgb.devices():

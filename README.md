@@ -91,9 +91,9 @@ A list saved from the GUI takes precedence over the NixOS option. Devices you do
 
 ### Motherboard headers (zones)
 
-OpenRGB shows a motherboard as one device with a zone per header. In LConnect each zone can take its own effect and brightness (Lighting → the device → Zone), so you can dim one ARGB strip and leave the rest alone. OpenRGB can't tell how many LEDs a plain ARGB strip has, so those headers start at 0 LEDs: set the count in the Zone's LEDs field (or `lconnect zone-size DEVICE "ZONE" N`); LConnect sends it to OpenRGB again whenever OpenRGB restarts. `lconnect zones` lists the zones.
+OpenRGB shows a motherboard as one device with a zone per header. In LConnect each zone can take its own effect and brightness (Lighting → the device → Zone), so you can dim one ARGB strip and leave the rest alone. OpenRGB can't tell how many LEDs a plain ARGB strip has, so those headers start at 0 LEDs: set the count in the Zone's LEDs field (or `lconnect zone-size DEVICE "ZONE" N`); LConnect sends it to OpenRGB again whenever OpenRGB restarts. The counts live under `zone_sizes` in the config. `lconnect zones` lists the zones.
 
-**NZXT N7 B850:** OpenRGB 1.1 doesn't know this board's RGB controller (USB `1e71:2026`). On NixOS, `services.lconnect.openrgbNzxtN7B850 = true;` builds OpenRGB with it added (the same NZXT Hue 2 driver as the N7 B650E) and lets its headers take an LED count. The board then shows up as `openrgb:NZXT N7 B850 Motherboard` (type `ledstrip`) with zones "Hue 2 Channel 1" to "6".
+**NZXT N7 B850:** LConnect drives this board's RGB controller (USB `1e71:2026`) itself; OpenRGB 1.1 doesn't know it, and its NZXT driver speaks an older protocol this chip ignores. It shows up in Lighting as "NZXT N7 B850 RGB" with zones Channel 1 to 6. Channels start at 0 LEDs and LConnect doesn't touch them until you set a count (NZXT CAM uses 96 for a 12-strip ARGB sleeve; up to 169).
 - If a panel was switched to **desktop (virtual monitor) mode** in L-Connect, power-cycle it to return to normal mode.
 
 ## Using it

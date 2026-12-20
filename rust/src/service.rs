@@ -5,12 +5,13 @@
 use crate::config::{self, Get};
 use crate::devices::lcd::LcdPanel;
 use crate::devices::led_ring::LedRing;
+use crate::devices::nzxt::{self, NzxtRgb};
 use crate::devices::thermalright as tr;
 use crate::devices::wireless::{build_aio_params, mac_str, AioInputs, WirelessController};
 use crate::effects;
 use crate::devices::wireless::Rgb;
 use crate::ipc::{Dispatch, IpcServer};
-use crate::openrgb::{is_lconnect_owned, is_selected, OpenRgbBridge};
+use crate::openrgb::{is_lconnect_owned, is_selected, zone_part, OpenRgbBridge};
 use crate::sensors::{available_sources, present, Sensors, Snapshot};
 use crate::usbio::{find_all, locate};
 use crate::{ids, layout, render};
@@ -49,6 +50,7 @@ pub struct Service {
     wireless: Mutex<Option<Arc<WirelessController>>>,
     panels: Mutex<BTreeMap<String, Arc<LcdPanel>>>,
     rings: Mutex<BTreeMap<String, Arc<LedRing>>>,
+    boards: Mutex<BTreeMap<String, Arc<NzxtRgb>>>,
     coolers: Mutex<BTreeMap<String, Arc<tr::ThermalrightLed>>>,
     cooler_rejected: Mutex<BTreeSet<String>>,
     openrgb: Mutex<Arc<OpenRgbBridge>>,
@@ -78,6 +80,7 @@ impl Service {
             wireless: Mutex::new(None),
             panels: Mutex::new(BTreeMap::new()),
             rings: Mutex::new(BTreeMap::new()),
+            boards: Mutex::new(BTreeMap::new()),
             coolers: Mutex::new(BTreeMap::new()),
             cooler_rejected: Mutex::new(BTreeSet::new()),
             openrgb: Mutex::new(Arc::new(bridge)),
@@ -190,6 +193,9 @@ impl Service {
         for r in self.rings.lock().values() {
             r.close();
         }
+        for b in self.boards.lock().values() {
+            b.close();
+        }
         for c in self.coolers.lock().values() {
             c.close();
         }
@@ -298,6 +304,22 @@ impl Service {
                 Err(e) => self.set_error(&key, e.to_string()),
             }
         }
+        for (vidpid, name) in ids::NZXT_BOARD_RGB_IDS {
+            for dev in find_all(&[*vidpid]) {
+                let key = locate(&dev).key();
+                if self.boards.lock().contains_key(&key) {
+                    continue;
+                }
+                match NzxtRgb::open(&dev, &format!("{name} RGB")) {
+                    Ok(b) => {
+                        self.boards.lock().insert(key.clone(), Arc::new(b));
+                        self.clear_error(&key);
+                        self.light_dirty.store(true, Ordering::SeqCst);
+                    }
+                    Err(e) => self.set_error(&key, e.to_string()),
+                }
+            }
+        }
         for dev in find_all(&[ids::THERMALRIGHT_LED_ID]) {
             let key = locate(&dev).key();
             if self.coolers.lock().contains_key(&key) || self.cooler_rejected.lock().contains(&key) {
@@ -392,6 +414,19 @@ impl Service {
         }
         for (key, r) in self.rings.lock().iter() {
             out.push(json!({"id": key, "type": "ledring", "name": r.name, "display": display(key, &r.name), "zones": [r.led_count]}));
+        }
+        for (key, b) in self.boards.lock().iter() {
+            let zones = b.zones();
+            let zone_info: Vec<Value> = zones
+                .iter()
+                .enumerate()
+                .map(|(i, &n)| json!({"name": NzxtRgb::zone_name(i), "leds": n, "min": 0, "max": nzxt::MAX_LEDS, "resizable": true}))
+                .collect();
+            let parts: Vec<String> = (0..zones.len()).map(zone_part).collect();
+            out.push(json!({
+                "id": key, "type": "nzxt", "name": b.name, "display": display(key, &b.name),
+                "zones": zones, "zone_info": zone_info, "parts": parts,
+            }));
         }
         if config::truthy(cfg.get("openrgb").and_then(|o| o.get("enabled")).or(Some(&json!(true)))) {
             let selectors = config::openrgb_selectors(&cfg);
@@ -580,6 +615,15 @@ impl Service {
         for (key, r) in self.rings.lock().iter() {
             out.push(Target { kind: "ledring", id: key.clone(), zones: vec![r.led_count], spec: spec_of(key), cl: None });
         }
+        let sizes = cfg.get("zone_sizes").cloned().unwrap_or(Value::Null);
+        for (key, b) in self.boards.lock().iter() {
+            // LED counts are the user's: the chip can't detect plain ARGB strips
+            let want: Vec<usize> = (0..nzxt::CHANNELS)
+                .map(|i| sizes.get(key).and_then(|z| z.get(i.to_string())).and_then(config::num).map(|n| n.max(0.0) as usize).unwrap_or(0))
+                .collect();
+            b.set_zones(&want);
+            out.push(Target { kind: "nzxt", id: key.clone(), zones: b.zones(), spec: spec_of(key), cl: None });
+        }
         let o = cfg.get("openrgb").cloned().unwrap_or(Value::Null);
         if config::truthy(o.get("enabled").or(Some(&json!(true)))) {
             let follow = config::truthy(o.get("follow_global").or(Some(&json!(true))));
@@ -601,10 +645,10 @@ impl Service {
     }
 
     /// Send OpenRGB the LED counts set for resizable zones (motherboard ARGB headers),
-    /// `openrgb.zone_sizes = {"openrgb:<device>": {"<zone index>": <leds>}}`, for the
+    /// `zone_sizes = {"openrgb:<device>": {"<zone index>": <leds>}}`, for the
     /// devices LConnect controls. OpenRGB can forget them when it restarts.
     fn apply_zone_sizes(&self, cfg: &Value, selectors: &[String]) {
-        let Some(sizes) = cfg.get("openrgb").and_then(|o| o.get("zone_sizes")).and_then(|z| z.as_object()).filter(|z| !z.is_empty()) else { return };
+        let Some(sizes) = cfg.get("zone_sizes").and_then(|z| z.as_object()).filter(|z| !z.is_empty()) else { return };
         let bridge = self.bridge();
         for d in bridge.devices() {
             let id = d.s("id").unwrap_or("").to_string();
@@ -641,15 +685,24 @@ impl Service {
             }
             let t = start.elapsed().as_secs_f64();
             for tg in &targets {
-                if tg.kind != "ledring" && tg.kind != "openrgb" {
+                if tg.kind != "ledring" && tg.kind != "openrgb" && tg.kind != "nzxt" {
                     continue;
                 }
                 if !effects::spec_animated(&tg.spec) && !force {
                     continue;
                 }
-                let colors = if tg.kind == "openrgb" { effects::zoned_frame(&tg.spec, t, &tg.zones) } else { effects::frame(&tg.spec, t, &tg.zones) };
+                let colors = if tg.kind == "ledring" { effects::frame(&tg.spec, t, &tg.zones) } else { effects::zoned_frame(&tg.spec, t, &tg.zones) };
                 if tg.kind == "openrgb" {
                     self.bridge().show(&tg.id, &colors);
+                } else if tg.kind == "nzxt" {
+                    let board = self.boards.lock().get(&tg.id).cloned();
+                    if let Some(b) = board {
+                        if let Err(e) = b.show(&colors, force) {
+                            self.set_error(&tg.id, e.to_string());
+                            b.close();
+                            self.boards.lock().remove(&tg.id);
+                        }
+                    }
                 } else {
                     let ring = self.rings.lock().get(&tg.id).cloned();
                     if let Some(r) = ring {

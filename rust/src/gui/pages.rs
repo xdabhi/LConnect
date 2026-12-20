@@ -567,6 +567,7 @@ impl Lighting {
                 "lcd" => "AIO ring",
                 "ledring" => "ARGB",
                 "openrgb" => "OpenRGB",
+                "nzxt" => "NZXT",
                 o => o,
             };
             let sent = d.get("parts").and_then(|p| p.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect::<Vec<_>>());
@@ -690,7 +691,7 @@ impl Lighting {
                     }
                     // A motherboard ARGB header: OpenRGB can't tell how many LEDs are on it.
                     if let Some((zi, (_, leds, min, max, true))) = zone_sel.clone() {
-                        let set = sh.cfg.get("openrgb").and_then(|o| o.get("zone_sizes")).and_then(|z| z.get(&dev_id)).and_then(|z| z.get(zi.to_string())).and_then(|v| v.as_u64());
+                        let set = sh.cfg.get("zone_sizes").and_then(|z| z.get(&dev_id)).and_then(|z| z.get(zi.to_string())).and_then(|v| v.as_u64());
                         let key = (dev_id.clone(), self.part.clone(), sh.config_gen);
                         if self.zone_leds_for.as_ref() != Some(&key) {
                             self.zone_leds = set.unwrap_or(leds) as i64;
@@ -704,7 +705,7 @@ impl Lighting {
                                 ui.set_max_width(420.0);
                                 ui.add(
                                     egui::Label::new(
-                                        egui::RichText::new("OpenRGB doesn't know how many LEDs are on this header, so it sends none. Set the count (a guess on the high side is fine), then Apply.")
+                                        egui::RichText::new("Nothing tells LConnect how many LEDs are on this header, so it sends none. Set the count (a guess on the high side is fine), then Apply.")
                                             .small()
                                             .color(t.muted),
                                     )
@@ -754,7 +755,7 @@ impl Lighting {
                     let all = w::button(ui, "Apply to all devices").clicked();
                     if apply || all {
                         if let Some((zi, (_, _, _, _, true))) = zone_sel.clone() {
-                            let sizes = config::child(config::child(config::child(&mut sh.cfg, "openrgb"), "zone_sizes"), &dev_id);
+                            let sizes = config::child(config::child(&mut sh.cfg, "zone_sizes"), &dev_id);
                             sizes.as_object_mut().unwrap().insert(zi.to_string(), json!(self.zone_leds.max(0)));
                         }
                         let spec = self.spec();

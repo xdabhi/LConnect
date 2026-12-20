@@ -81,14 +81,14 @@ enum Cmd {
         #[arg(short, long, default_value = "all")]
         part: String,
     },
-    /// list the zones of OpenRGB devices (motherboard headers) and their LED counts
+    /// list the zones (motherboard headers) of OpenRGB devices and NZXT boards, with their LED counts
     Zones {
-        /// OpenRGB device id/name (default: all OpenRGB devices)
+        /// device id/name (default: all of them)
         target: Option<String>,
     },
-    /// set how many LEDs hang off a resizable OpenRGB zone (a motherboard ARGB header)
+    /// set how many LEDs hang off a motherboard ARGB header (an OpenRGB zone or an NZXT board channel)
     ZoneSize {
-        /// OpenRGB device id/name
+        /// device id/name, as `lconnect zones` lists it
         target: String,
         /// zone number or name, as `lconnect zones` lists it
         zone: String,
@@ -341,27 +341,35 @@ fn zone_index(dev: &Value, zone: &str) -> Option<usize> {
     zones.iter().position(|q| q.s("name").map(|s| s.eq_ignore_ascii_case(z)).unwrap_or(false))
 }
 
-fn openrgb_devices(devices: &[Value], target: Option<&str>) -> Vec<Value> {
+/// Devices whose lighting is split into zones: OpenRGB devices and NZXT board RGB.
+const ZONED: &[&str] = &["openrgb", "nzxt"];
+
+fn zoned_devices(devices: &[Value], target: Option<&str>) -> Vec<Value> {
+    let zoned = |d: &Value| ZONED.contains(&d.s("type").unwrap_or(""));
     let ids = match target {
-        Some(t) => resolve_targets(devices, t, &["openrgb"]),
-        None => devices.iter().filter(|d| d.s("type") == Some("openrgb")).map(|d| d.s_or("id", "").to_string()).collect(),
+        Some(t) => resolve_targets(devices, t, ZONED),
+        None => devices.iter().filter(|d| zoned(d)).map(|d| d.s_or("id", "").to_string()).collect(),
     };
-    devices.iter().filter(|d| d.s("type") == Some("openrgb") && ids.iter().any(|i| Some(i.as_str()) == d.s("id"))).cloned().collect()
+    devices.iter().filter(|d| zoned(d) && ids.iter().any(|i| Some(i.as_str()) == d.s("id"))).cloned().collect()
 }
 
 fn cmd_zones(target: Option<String>) {
     let st = call("status", Map::new());
     let devices = st["devices"].as_array().cloned().unwrap_or_default();
-    let list = openrgb_devices(&devices, target.as_deref());
+    let list = zoned_devices(&devices, target.as_deref());
     if list.is_empty() {
-        println!("No OpenRGB devices. Is OpenRGB running with its SDK server, and enabled in LConnect's settings?");
+        println!("No devices with zones. OpenRGB devices need OpenRGB running with its SDK server, enabled in LConnect's settings.");
         return;
     }
-    let sizes = call("get_config", Map::new())["config"]["openrgb"]["zone_sizes"].clone();
+    let sizes = call("get_config", Map::new())["config"]["zone_sizes"].clone();
     for d in list {
         let id = d.s_or("id", "");
-        let state = if d.b("controlled") { "controlled" } else { "not selected" };
-        println!("{id}  ({}, {state})", d.s_or("type_name", "?"));
+        if d.s("type") == Some("nzxt") {
+            println!("{id}  ({}, driven by LConnect)", d.s_or("name", "?"));
+        } else {
+            let state = if d.b("controlled") { "controlled" } else { "not selected" };
+            println!("{id}  ({}, {state})", d.s_or("type_name", "?"));
+        }
         for (i, z) in d.get("zone_info").and_then(|z| z.as_array()).into_iter().flatten().enumerate() {
             let leds = z.get("leds").and_then(|v| v.as_u64()).unwrap_or(0);
             let size = if z.b("resizable") {
@@ -378,7 +386,7 @@ fn cmd_zones(target: Option<String>) {
 
 fn cmd_zone_size(target: String, zone: String, leds: String) {
     update_config(|cfg, devices| {
-        let list = openrgb_devices(devices, Some(&target));
+        let list = zoned_devices(devices, Some(&target));
         let auto = leds.trim().eq_ignore_ascii_case("auto");
         let n: u64 = if auto { 0 } else { leds.trim().parse().unwrap_or_else(|_| die(format!("'{leds}' is not an LED count or 'auto'"))) };
         for d in list {
@@ -389,14 +397,14 @@ fn cmd_zone_size(target: String, zone: String, leds: String) {
                 die(format!("{id}: zone '{}' has a fixed LED count", z.s_or("name", "?")));
             }
             let max = z.get("max").and_then(|v| v.as_u64()).unwrap_or(0);
-            let o = child(child(child(cfg, "openrgb"), "zone_sizes"), &id).as_object_mut().unwrap();
+            let o = child(child(cfg, "zone_sizes"), &id).as_object_mut().unwrap();
             if auto {
                 o.remove(&zi.to_string());
             } else {
                 o.insert(zi.to_string(), json!(n.min(max)));
                 println!("{id} zone '{}': {} LEDs", z.s_or("name", "?"), n.min(max));
             }
-            if !d.b("controlled") {
+            if d.s("type") == Some("openrgb") && !d.b("controlled") {
                 println!("note: {id} is not in openrgb.devices, so LConnect leaves it alone; add it in Settings or the config file");
             }
         }
@@ -446,11 +454,11 @@ fn cmd_light(target: String, effect: String, color: Vec<String>, speed: i64, bri
             return;
         }
         let kinds: &[&str] = if part == "all" {
-            &["wireless", "lcd", "ledring", "openrgb"]
+            &["wireless", "lcd", "ledring", "openrgb", "nzxt"]
         } else if fan_part {
             &["wireless"]
         } else {
-            &["openrgb"]
+            ZONED
         };
         for id in resolve_targets(devices, &target, kinds) {
             let dev = devices.iter().find(|d| d.s("id") == Some(id.as_str()));
