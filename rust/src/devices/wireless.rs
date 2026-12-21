@@ -556,6 +556,10 @@ impl WirelessController {
                 self.tx.write(&cmd, 1000)?;
                 self.tx.read(64, 500)?
             };
+            match &resp {
+                Some(r) => log::debug!("GET_MAC ch {ch}: {} bytes {}", r.len(), r.iter().take(16).map(|b| format!("{b:02x}")).collect::<String>()),
+                None => log::debug!("GET_MAC ch {ch}: no reply"),
+            }
             if let Some(r) = resp {
                 if r.len() >= 13 && r[0] == USB_CMD_GET_MAC && r[1..7].iter().any(|&b| b != 0) && u32::from_be_bytes([r[7], r[8], r[9], r[10]]) > 1 {
                     let mut st = self.state.lock();

@@ -716,6 +716,7 @@ fn cmd_diag(test_pattern: bool, polls: u32) {
         println!("  {:04x}:{:04x} bus {} port {} serial {}", loc.vid, loc.pid, loc.bus, ports.join("."), loc.serial.as_deref().unwrap_or("None"));
     }
     if WirelessController::present() {
+        println!("Asking the wireless TX dongle for its master address (up to 90 s if it doesn't answer)...");
         match WirelessController::open() {
             Err(e) => println!("Wireless: {e}"),
             Ok(w) => {
