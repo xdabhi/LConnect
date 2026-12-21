@@ -103,8 +103,23 @@ mod sys {
     pub fn exists(p: &Path) -> bool {
         name(p).and_then(Conn::connect).is_ok()
     }
+    /// The pipe is opened to SYSTEM, Administrators and this user. Without that, a
+    /// daemon running as administrator (for CPU and RAM temperatures) would refuse the
+    /// app and CLI started normally.
     pub fn bind(p: &Path) -> std::io::Result<Listener> {
-        ListenerOptions::new().name(name(p)?).create_sync()
+        use interprocess::os::windows::local_socket::ListenerOptionsExt;
+        use interprocess::os::windows::security_descriptor::SecurityDescriptor;
+        let mut opts = ListenerOptions::new().name(name(p)?);
+        if let Some(sid) = crate::platform::user_sid() {
+            let sddl = format!("D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;{sid})");
+            if let Ok(text) = widestring::U16CString::from_str(&sddl) {
+                match SecurityDescriptor::deserialize(&text) {
+                    Ok(sd) => opts = opts.security_descriptor(sd),
+                    Err(e) => log::warn!("pipe permissions: {e}"),
+                }
+            }
+        }
+        opts.create_sync()
     }
     pub fn accept_all(l: Listener, mut each: impl FnMut(Conn) -> bool) {
         for conn in l.incoming() {

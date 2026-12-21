@@ -13,6 +13,7 @@ pub mod ids;
 pub mod ipc;
 pub mod layout;
 pub mod openrgb;
+pub mod pawnio;
 pub mod platform;
 pub mod proto;
 pub mod render;

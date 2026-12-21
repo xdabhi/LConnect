@@ -10,6 +10,7 @@ Thermalright's TRCC with one small background program.
 | `lconnect-gui.exe` | The app window. `lconnect-gui.exe --tray` is the background mode. |
 | `lconnect.exe` | The command line (`status`, `fan`, `light`, `screen`, `mc3`, `diag`, `autostart`...). |
 | `fonts\` | DejaVu Sans and JetBrains Mono Nerd Font for the AIO screen. |
+| `pawnio\` | Two signed PawnIO modules for the CPU and RAM temperatures (see below). |
 
 No installer and no drivers. Unzip anywhere, for example `%LOCALAPPDATA%\LConnect`.
 
@@ -110,8 +111,30 @@ OpenRGB: the RAM keeps the colour with nothing running.
 | Liquid temperature, pump and fan speeds | The AIO and fans themselves |
 | CPU load, clock, RAM used | Windows counters |
 | RAM speed | SMBIOS (no admin needed) |
-| CPU temperature | The ACPI thermal zone. Windows has no driver-free way to read the Ryzen's own sensor, and on some boards this zone is a fixed number. For fan curves, the liquid temperature is the better source for the radiator fans and pump. |
-| RAM temperature | Not available: Windows needs a kernel driver for the RAM's sensor, so the MC-3 can show RAM speed and GB used but not temperature |
+| CPU temperature | The Ryzen's own sensor (Tctl) through PawnIO, when LConnect runs as administrator. Otherwise the ACPI thermal zone, which many boards don't have or report as a fixed number. |
+| RAM temperature | The DDR5 modules' own sensors (SPD5118) over the SMBus through PawnIO, when LConnect runs as administrator. Shared safely with OpenRGB. |
+
+### CPU and RAM temperatures (PawnIO, administrator)
+
+Windows only gives these to programs that use a kernel driver. LConnect uses
+PawnIO, the signed driver OpenRGB installs for RAM lighting (LibreHardwareMonitor
+and FanControl use it too), with the two modules in the `pawnio` folder. PawnIO only
+works for programs running as administrator, so:
+
+1. Make sure PawnIO is installed (it is if OpenRGB lists your RAM).
+2. Quit LConnect from the tray, right-click `lconnect-gui.exe` > Run as
+   administrator, and press Start daemon.
+3. Settings > Service > **Start with Windows** while running as administrator
+   creates a Task Scheduler task ("LConnect") that starts the background mode as
+   administrator at sign-in, with no UAC prompt. Started without admin rights, the
+   same button uses the normal Run key instead, without temperatures.
+
+The window and the CLI don't need admin rights to talk to an elevated background
+mode. Without PawnIO or admin rights, the Cooling page says why the CPU temperature
+is missing; fan groups that follow CPU then run at full speed for safety, so pick
+Coolant or GPU for them.
+
+Intel CPUs aren't covered yet (only AMD Ryzen).
 
 ## Video backgrounds on the AIO screen
 

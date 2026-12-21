@@ -156,6 +156,20 @@ pub fn overview(ui: &mut Ui, sh: &mut Shared, t: &Tokens) {
 }
 
 // ---------------------------------------------------------------------------
+/// The daemon's reason a reading is missing ("CPU temperature: ..."), without the label.
+fn sensor_problem(sh: &Shared, what: &str) -> Option<String> {
+    sh.status.get("sensor_problems")?.as_array()?.iter().filter_map(|p| p.as_str()).find_map(|p| {
+        p.strip_prefix(what).map(|r| {
+            let r = r.trim_start_matches(':').trim();
+            let mut r = r.to_string();
+            if !r.ends_with('.') {
+                r.push('.');
+            }
+            r
+        })
+    })
+}
+
 const MB_NOTE_OFF: &str = "MB RPM Sync isn't supported in LConnect yet, so LConnect always sets the speed.";
 
 #[derive(Default)]
@@ -233,10 +247,11 @@ impl Cooling {
                 }
             });
             if cfg!(windows) && sh.values.get("cpu_temp").and_then(|v| v.as_f64()).is_none() {
+                let why = sensor_problem(sh, "CPU temperature").unwrap_or_else(|| "Windows gives no CPU temperature without the PawnIO driver.".into());
                 w::colored(
                     ui,
                     t.warning,
-                    "Windows gives LConnect no CPU temperature, so groups that follow CPU run at full speed for safety. Pick Coolant (with the Coolant preset) or GPU as their temperature.",
+                    format!("No CPU temperature: {why} Groups that follow CPU run at full speed for safety until it reads, or pick Coolant or GPU for them."),
                 );
             }
             ui.add_space(6.0);
@@ -857,9 +872,12 @@ impl RamCooler {
                 );
                 if v.get("mem_temp").and_then(|x| x.as_f64()).is_none() {
                     let note = if cfg!(windows) {
-                        "Windows doesn't give programs the RAM temperature without a kernel driver, so the cooler can show speed and GB used here, not temperature."
+                        format!(
+                            "No RAM temperature: {}",
+                            sensor_problem(sh, "RAM temperature").unwrap_or_else(|| "it needs the PawnIO driver and LConnect running as administrator.".into())
+                        )
                     } else {
-                        "No memory temperature sensor found (spd5118 / jc42)."
+                        "No memory temperature sensor found (spd5118 / jc42).".to_string()
                     };
                     w::muted(ui, t, note);
                 }

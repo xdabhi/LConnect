@@ -113,11 +113,123 @@ pub fn start_hint() -> &'static str {
     }
 }
 
-/// Ask the user to start LConnect at login (Windows: the HKCU Run key, no admin needed).
+/// Whether this process runs as administrator (elevated).
+#[cfg(windows)]
+pub fn is_elevated() -> bool {
+    use windows_sys::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    unsafe {
+        let mut token = std::ptr::null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+            return false;
+        }
+        let mut e = TOKEN_ELEVATION { TokenIsElevated: 0 };
+        let mut len = 0u32;
+        let ok = GetTokenInformation(token, TokenElevation, (&mut e as *mut TOKEN_ELEVATION).cast(), std::mem::size_of::<TOKEN_ELEVATION>() as u32, &mut len);
+        windows_sys::Win32::Foundation::CloseHandle(token);
+        ok != 0 && e.TokenIsElevated != 0
+    }
+}
+
+/// The signed-in user's SID as text (S-1-5-21-...).
+#[cfg(windows)]
+pub fn user_sid() -> Option<String> {
+    use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
+    use windows_sys::Win32::Security::{GetTokenInformation, TokenUser, TOKEN_QUERY, TOKEN_USER};
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    unsafe {
+        let mut token = std::ptr::null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+            return None;
+        }
+        let mut buf = vec![0u64; 64];
+        let mut len = 0u32;
+        let ok = GetTokenInformation(token, TokenUser, buf.as_mut_ptr().cast(), (buf.len() * 8) as u32, &mut len);
+        windows_sys::Win32::Foundation::CloseHandle(token);
+        if ok == 0 {
+            return None;
+        }
+        let tu = &*(buf.as_ptr() as *const TOKEN_USER);
+        let mut s: *mut u16 = std::ptr::null_mut();
+        if ConvertSidToStringSidW(tu.User.Sid, &mut s) == 0 || s.is_null() {
+            return None;
+        }
+        let mut n = 0;
+        while *s.add(n) != 0 {
+            n += 1;
+        }
+        let out = String::from_utf16_lossy(std::slice::from_raw_parts(s, n));
+        windows_sys::Win32::Foundation::LocalFree(s.cast());
+        Some(out)
+    }
+}
+
+#[cfg(windows)]
+const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+#[cfg(windows)]
+const TASK: &str = "LConnect";
+
+/// Task Scheduler entry that starts `lconnect-gui --tray` at sign-in with the
+/// highest rights the user has, so an admin user gets CPU and RAM temperatures
+/// without a UAC prompt. No time limit, and it keeps running on battery.
+#[cfg(windows)]
+fn task_xml(gui: &std::path::Path) -> String {
+    let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
+    let user = format!("{}\\{}", std::env::var("USERDOMAIN").unwrap_or_default(), std::env::var("USERNAME").unwrap_or_default());
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo><Description>LConnect background mode (fans, lighting, AIO screen)</Description></RegistrationInfo>
+  <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>{user}</UserId></LogonTrigger></Triggers>
+  <Principals><Principal id="Author"><UserId>{user}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>HighestAvailable</RunLevel></Principal></Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Priority>7</Priority>
+  </Settings>
+  <Actions Context="Author"><Exec><Command>{}</Command><Arguments>--tray</Arguments></Exec></Actions>
+</Task>
+"#,
+        esc(&gui.display().to_string()),
+        user = esc(&user)
+    )
+}
+
+#[cfg(windows)]
+fn task_exists() -> bool {
+    command("schtasks").args(["/Query", "/TN", TASK]).output().map(|o| o.status.success()).unwrap_or(false)
+}
+
+/// Start LConnect at sign-in. As administrator: a scheduled task that runs it as
+/// administrator (needed for CPU and RAM temperatures). Otherwise: the HKCU Run key.
 /// Linux uses the systemd unit instead, so this is Windows-only.
 #[cfg(windows)]
 pub fn set_autostart(on: bool) -> anyhow::Result<()> {
-    const KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+    if on && is_elevated() {
+        let gui = sibling_exe("lconnect-gui").ok_or_else(|| anyhow::anyhow!("lconnect-gui.exe is not next to this program"))?;
+        let path = std::env::temp_dir().join("lconnect-task.xml");
+        // schtasks wants the XML as UTF-16 with a byte order mark
+        let mut bytes = vec![0xFF, 0xFE];
+        bytes.extend(task_xml(&gui).encode_utf16().flat_map(|u| u.to_le_bytes()));
+        std::fs::write(&path, bytes)?;
+        let out = command("schtasks").args(["/Create", "/TN", TASK, "/XML"]).arg(&path).arg("/F").output()?;
+        let _ = std::fs::remove_file(&path);
+        if !out.status.success() {
+            anyhow::bail!("schtasks failed: {}{}", String::from_utf8_lossy(&out.stdout).trim(), String::from_utf8_lossy(&out.stderr).trim());
+        }
+        // one way in only
+        let _ = command("reg").args(["delete", RUN_KEY, "/v", "LConnect", "/f"]).output();
+        return Ok(());
+    }
+    if !on && task_exists() {
+        let out = command("schtasks").args(["/Delete", "/TN", TASK, "/F"]).output()?;
+        if !out.status.success() {
+            anyhow::bail!("Removing the scheduled task needs LConnect running as administrator: {}", String::from_utf8_lossy(&out.stderr).trim());
+        }
+    }
+    const KEY: &str = RUN_KEY;
     let out = if on {
         let gui = sibling_exe("lconnect-gui").ok_or_else(|| anyhow::anyhow!("lconnect-gui.exe is not next to this program"))?;
         let value = format!("\"{}\" --tray", gui.display());
@@ -137,7 +249,8 @@ pub fn set_autostart(on: bool) -> anyhow::Result<()> {
 
 #[cfg(windows)]
 pub fn autostart_enabled() -> bool {
-    command("reg")
+    task_exists()
+        || command("reg")
         .args(["query", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/v", "LConnect"])
         .output()
         .map(|o| o.status.success())

@@ -395,7 +395,16 @@ impl Sensors {
         match metric {
             "gpu_temp" if crate::platform::win::nvml_available() => return crate::platform::win::gpu_temp(),
             "gpu_load" if crate::platform::win::nvml_available() => return crate::platform::win::gpu_load(),
-            "cpu_temp" | "acpi" => {
+            "cpu_temp" => {
+                if let Some(t) = crate::pawnio::readers().cpu_temp() {
+                    return Some(t);
+                }
+                let mut z = self.zone.lock();
+                let zone = z.get_or_insert_with(crate::platform::win::ThermalZone::open);
+                return zone.as_ref().and_then(|z| z.read());
+            }
+            "mem_temp" => return crate::pawnio::readers().ram_temp(),
+            "acpi" => {
                 let mut z = self.zone.lock();
                 let zone = z.get_or_insert_with(crate::platform::win::ThermalZone::open);
                 return zone.as_ref().and_then(|z| z.read());
@@ -475,6 +484,18 @@ impl Sensors {
     pub fn snapshot(&self, metrics: Option<&[&str]>) -> Snapshot {
         let names: Vec<&str> = metrics.map(|m| m.to_vec()).unwrap_or_else(|| METRICS.iter().map(|m| m.0).collect());
         names.into_iter().map(|m| (m.to_string(), self.read(m))).collect()
+    }
+}
+
+/// Why the CPU or RAM temperature is missing (Windows), for the app to show.
+pub fn problems() -> Vec<String> {
+    #[cfg(windows)]
+    {
+        crate::pawnio::readers().problems()
+    }
+    #[cfg(not(windows))]
+    {
+        vec![]
     }
 }
 

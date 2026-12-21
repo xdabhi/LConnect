@@ -922,6 +922,7 @@ impl Service {
                     "devices": self.device_list(),
                     "values": *self.values.lock(),
                     "errors": *self.errors.lock(),
+                    "sensor_problems": crate::sensors::problems(),
                     "openrgb": {
                         "connected": bridge.connected(),
                         "error": bridge.error(),

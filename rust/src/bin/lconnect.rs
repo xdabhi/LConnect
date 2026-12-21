@@ -261,6 +261,9 @@ fn cmd_status(json_out: bool) {
         .map(|m| m.iter().filter_map(|(k, v)| v.as_f64().map(|f| format!("{k}={f:.0}"))).collect())
         .unwrap_or_default();
     println!("Sensors: {}", vals.join(", "));
+    for p in st.get("sensor_problems").and_then(|v| v.as_array()).into_iter().flatten().filter_map(|v| v.as_str()) {
+        println!("  missing {p}");
+    }
     let w = &st["wireless"];
     if w.b("present") {
         println!("Wireless dongle: master {} channel {}", txt(&w["master"]), txt(&w["channel"]));
@@ -822,7 +825,12 @@ fn cmd_diag(test_pattern: bool, polls: u32) {
         .iter()
         .map(|m| format!("{m}={}", s.read(m).map(|v| v.to_string()).unwrap_or("None".into())))
         .collect();
+    let cpu = s.read("cpu_temp").map(|v| format!("{v:.1}")).unwrap_or("None".into());
+    println!("CPU temperature: {cpu}");
     println!("Memory: {}", mem.join(", "));
+    for p in lconnect::sensors::problems() {
+        println!("  missing {p}");
+    }
     for (vidpid, model) in ids::LCD_MODELS {
         for dev in find_all(&[*vidpid]) {
             let p = match LcdPanel::open(&dev, *model) {
