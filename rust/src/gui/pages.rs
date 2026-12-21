@@ -699,7 +699,6 @@ impl Lighting {
                             });
                         }
                     }
-                    let mut editable = true;
                     if !self.part.is_empty() {
                         let mut same = !self.regions.contains_key(&self.part);
                         w::form_row(ui, t, "", |ui| {
@@ -714,8 +713,10 @@ impl Lighting {
                                 }
                             }
                         });
-                        editable = !same;
+                        // Editing a part's controls gives it its own effect, so the box is only
+                        // needed to go back to the whole-fan effect.
                     }
+                    let before = self.fields();
                     // A motherboard ARGB header: OpenRGB can't tell how many LEDs are on it.
                     if let Some((zi, (_, leds, min, max, true))) = zone_sel.clone() {
                         let set = sh.cfg.get("zone_sizes").and_then(|z| z.get(&dev_id)).and_then(|z| z.get(zi.to_string())).and_then(|v| v.as_u64());
@@ -741,7 +742,7 @@ impl Lighting {
                             });
                         }
                     }
-                    ui.add_enabled_ui(editable, |ui| {
+                    ui.scope(|ui| {
                         let mut effects: Vec<(String, String)> = w::pairs(effects::EFFECTS);
                         if !self.part.starts_with("zone:") {
                             effects.push(("none".into(), "Don't control".into()));
@@ -770,6 +771,10 @@ impl Lighting {
                             w::combo(ui, "light_dir", &mut self.direction, &w::pairs(&[("cw", "Clockwise"), ("ccw", "Counter-clockwise")]), 180.0);
                         });
                     });
+                    if !self.part.is_empty() && !self.regions.contains_key(&self.part) && self.fields() != before {
+                        self.regions.insert(self.part.clone(), self.fields());
+                        self.follow = false;
+                    }
                     ui.add_space(8.0);
                     match layout {
                         Some(l) => self.preview.show_cl(ui, t, &self.spec(), l),

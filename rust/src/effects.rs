@@ -670,6 +670,38 @@ mod golden {
     }
 
     #[test]
+    fn cl_static_hub_with_moving_ring() {
+        let spec = json!({"effect": "static", "colors": ["#ffffff"],
+            "regions": {"hub": {"effect": "static", "colors": ["#ff0000"]}, "ring": {"effect": "meteor", "colors": ["#0000ff"], "speed": 50}}});
+        let l = ClLayout { pump: false, fans: 3 };
+        let (frames, _) = cl_loop_frames(&spec, l, 90);
+        assert!(frames.len() > 1);
+        for f in &frames {
+            for fan in 0..3 {
+                assert!(f[fan * 24..fan * 24 + 8].iter().all(|&c| c == (255, 0, 0)));
+            }
+        }
+        assert_ne!(frames[0][8..24], frames[frames.len() / 2][8..24]);
+    }
+
+    #[test]
+    fn cl_hub_and_ring_move_in_step() {
+        let spec = json!({"effect": "static",
+            "regions": {"hub": {"effect": "meteor", "colors": ["#ff0000"], "speed": 50}, "ring": {"effect": "meteor", "colors": ["#00ff00"], "speed": 50}}});
+        let l = ClLayout { pump: false, fans: 2 };
+        let (frames, _) = cl_loop_frames(&spec, l, 90);
+        for f in &frames {
+            for fan in 0..2 {
+                for i in 0..8 {
+                    let hub = f[l.leds("hub", fan, i)[0]];
+                    let ring = f[l.leds("ring", fan, i)[0]];
+                    assert_eq!(hub.0, ring.1, "frame step {i}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn cl_loop_mixes_periods() {
         let spec = json!({"effect": "spin", "colors": ["#ffffff"], "speed": 10,
             "regions": {"hub": {"effect": "rainbow", "speed": 80}}});
