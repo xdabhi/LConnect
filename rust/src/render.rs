@@ -182,6 +182,8 @@ impl Source for GifSource {
 
 pub struct VideoSource {
     ffmpeg: std::path::PathBuf,
+    /// 0-100: lifts the video's brightness (ffmpeg eq gamma) for dark clips.
+    boost: f64,
     path: String,
     size: (u32, u32),
     fps: u32,
@@ -196,12 +198,28 @@ impl VideoSource {
             }
             anyhow::bail!("ffmpeg is not installed; video playback needs it");
         };
-        Ok(VideoSource { ffmpeg, path: path.into(), size, fps: fps.clamp(1, 60) as u32, proc: None })
+        Ok(VideoSource { ffmpeg, boost: 0.0, path: path.into(), size, fps: fps.clamp(1, 60) as u32, proc: None })
+    }
+
+    /// Brighten the video: 0 = as recorded, 100 = strongest.
+    pub fn boost(mut self, pct: f64) -> Self {
+        self.boost = pct.clamp(0.0, 100.0);
+        self
+    }
+
+    fn filters(&self) -> String {
+        let (w, h) = self.size;
+        let mut vf = format!("fps={},scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}", self.fps);
+        if self.boost > 0.0 {
+            let k = self.boost / 100.0;
+            // gamma lifts the dark and middle tones without clipping the highlights
+            vf.push_str(&format!(",eq=gamma={:.2}:brightness={:.3}:saturation={:.2}", 1.0 + k * 1.2, k * 0.04, 1.0 + k * 0.15));
+        }
+        vf
     }
 
     fn start(&mut self) -> anyhow::Result<()> {
-        let (w, h) = self.size;
-        let vf = format!("fps={},scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}", self.fps);
+        let vf = self.filters();
         let child = crate::platform::command(&self.ffmpeg)
             .args(["-loglevel", "error", "-nostdin", "-i", &self.path, "-vf", &vf, "-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
             .stdin(Stdio::null())
@@ -274,7 +292,7 @@ impl DashboardSource {
                 Some(Box::new(StaticSource(img)))
             }
             "gif" => Some(Box::new(GifSource::new(&path, size)?)),
-            "video" => Some(Box::new(VideoSource::new(&path, size, spec.f_or("fps", 24.0) as i64)?)),
+            "video" => Some(Box::new(VideoSource::new(&path, size, spec.f_or("fps", 24.0) as i64)?.boost(spec.f_or("video_boost", 0.0)))),
             _ => None,
         };
         Ok(DashboardSource {
@@ -343,7 +361,7 @@ pub fn make_source(spec: &Value, size: (u32, u32)) -> anyhow::Result<Box<dyn Sou
         "text" => Box::new(StaticSource(render_text(size, spec))),
         "image" if !path.is_empty() => Box::new(StaticSource(fit(&open_image(&path)?, size, bg))),
         "gif" if !path.is_empty() => Box::new(GifSource::new(&path, size)?),
-        "video" if !path.is_empty() => Box::new(VideoSource::new(&path, size, spec.f_or("fps", 24.0) as i64)?),
+        "video" if !path.is_empty() => Box::new(VideoSource::new(&path, size, spec.f_or("fps", 24.0) as i64)?.boost(spec.f_or("video_boost", 0.0))),
         _ => Box::new(StaticSource(draw::solid(size.0, size.1, (0, 0, 0)))),
     })
 }
@@ -351,6 +369,14 @@ pub fn make_source(spec: &Value, size: (u32, u32)) -> anyhow::Result<Box<dyn Sou
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn video_boost_filter() {
+        let v = VideoSource { ffmpeg: "ffmpeg".into(), boost: 0.0, path: "x".into(), size: (480, 480), fps: 24, proc: None };
+        assert!(!v.filters().contains("eq="));
+        let v = v.boost(50.0);
+        assert!(v.filters().ends_with(",eq=gamma=1.60:brightness=0.020:saturation=1.07"), "{}", v.filters());
+    }
     use serde_json::json;
 
     #[test]

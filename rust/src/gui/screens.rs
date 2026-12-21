@@ -187,6 +187,8 @@ impl LayoutEditor {
             return None;
         }
         let mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0);
+        // a new video brightness also needs a new preview frame
+        let mtime = mtime ^ ((spec.f_or("video_boost", 0.0) as u64) << 48);
         let key = (path.clone(), self.lcd, mtime);
         if let Some((k, img)) = &self.bg_cache {
             if *k == key {
@@ -195,7 +197,7 @@ impl LayoutEditor {
         }
         let bgc = layout::color(spec.get("background").unwrap_or(&Value::Null), (5, 7, 12));
         let img = if kind == "video" {
-            render::VideoSource::new(&path, self.lcd, 1).ok().and_then(|mut s| {
+            render::VideoSource::new(&path, self.lcd, 1).ok().map(|s| s.boost(spec.f_or("video_boost", 0.0))).and_then(|mut s| {
                 use render::Source;
                 s.next(&Values::new()).ok().map(|f| f.0)
             })
@@ -826,6 +828,7 @@ pub struct Screens {
     accent: String,
     background: String,
     brightness: i64,
+    video_boost: i64,
     rotation: i64,
     fps: i64,
     editor: LayoutEditor,
@@ -846,6 +849,7 @@ impl Default for Screens {
             accent: "#00d1ff".into(),
             background: "#05070c".into(),
             brightness: 80,
+            video_boost: 0,
             rotation: 0,
             fps: 24,
             editor: LayoutEditor::default(),
@@ -864,7 +868,7 @@ impl Screens {
         }
         let mut s = json!({
             "mode": self.mode, "path": self.path, "text": self.text, "metrics": metrics,
-            "accent": self.accent, "background": self.background, "brightness": self.brightness,
+            "accent": self.accent, "background": self.background, "brightness": self.brightness, "video_boost": self.video_boost,
             "rotation": self.rotation, "fps": self.fps,
         });
         for (k, v) in self.editor.fields().as_object().unwrap() {
@@ -890,6 +894,7 @@ impl Screens {
                 self.accent = s.s_or("accent", "#00d1ff").to_string();
                 self.background = s.s_or("background", "#05070c").to_string();
                 self.brightness = s.f_or("brightness", 80.0) as i64;
+                self.video_boost = s.f_or("video_boost", 0.0) as i64;
                 self.rotation = s.f("rotation").unwrap_or(d.f_or("rotation", 0.0)) as i64;
                 self.fps = s.f_or("fps", 24.0) as i64;
                 self.editor.load(&s, render::logical_size(native.unwrap(), self.rotation));
@@ -977,6 +982,9 @@ impl Screens {
                     if m == "video" || (m == "sensors" && self.editor.background_is_video()) {
                         w::form_row(ui, t, "Video FPS", |ui| {
                             ui.add(egui::DragValue::new(&mut self.fps).range(1..=60));
+                        });
+                        w::form_row(ui, t, "Video brightness", |ui| {
+                            w::slider(ui, &mut self.video_boost, 0, 100, "%");
                         });
                     }
                 });
