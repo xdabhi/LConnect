@@ -47,6 +47,51 @@ pub fn sibling_exe(name: &str) -> Option<PathBuf> {
     std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join(&file))).filter(|p| p.exists())
 }
 
+/// A helper program (ffmpeg): next to our exe first, then PATH, then (Windows) the
+/// folder winget links programs into, which a process started before the install
+/// doesn't have on its PATH yet.
+pub fn find_tool(name: &str) -> Option<PathBuf> {
+    if let Some(p) = sibling_exe(name) {
+        return Some(p);
+    }
+    if let Some(p) = crate::sensors::which(name) {
+        return Some(p);
+    }
+    #[cfg(windows)]
+    {
+        if let Some(l) = std::env::var_os("LOCALAPPDATA") {
+            let p = PathBuf::from(l).join(r"Microsoft\WinGet\Links").join(format!("{name}.exe"));
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+/// OpenRGB.exe: the config's openrgb.path, next to us, the usual install folders,
+/// PATH or winget's links.
+#[cfg(windows)]
+pub fn find_openrgb(configured: Option<&str>) -> Option<PathBuf> {
+    if let Some(p) = configured.filter(|p| !p.is_empty()).map(PathBuf::from).filter(|p| p.is_file()) {
+        return Some(p);
+    }
+    let mut dirs: Vec<PathBuf> = vec![];
+    if let Some(d) = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("OpenRGB"))) {
+        dirs.push(d);
+    }
+    for var in ["ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"] {
+        if let Some(v) = std::env::var_os(var) {
+            dirs.push(PathBuf::from(v).join("OpenRGB"));
+        }
+    }
+    if let Some(v) = std::env::var_os("LOCALAPPDATA") {
+        dirs.push(PathBuf::from(&v).join(r"Programs\OpenRGB"));
+        dirs.push(PathBuf::from(&v).join("OpenRGB"));
+    }
+    dirs.into_iter().map(|d| d.join("OpenRGB.exe")).find(|p| p.is_file()).or_else(|| find_tool("OpenRGB"))
+}
+
 /// Per-user folder for settings: ~/.config on Linux, %APPDATA% on Windows.
 pub fn config_base() -> PathBuf {
     #[cfg(windows)]

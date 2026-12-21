@@ -181,6 +181,7 @@ impl Source for GifSource {
 }
 
 pub struct VideoSource {
+    ffmpeg: std::path::PathBuf,
     path: String,
     size: (u32, u32),
     fps: u32,
@@ -189,16 +190,19 @@ pub struct VideoSource {
 
 impl VideoSource {
     pub fn new(path: &str, size: (u32, u32), fps: i64) -> anyhow::Result<Self> {
-        if crate::sensors::which("ffmpeg").is_none() {
+        let Some(ffmpeg) = crate::platform::find_tool("ffmpeg") else {
+            if cfg!(windows) {
+                anyhow::bail!("video needs ffmpeg: run `winget install Gyan.FFmpeg`, or put ffmpeg.exe next to lconnect.exe");
+            }
             anyhow::bail!("ffmpeg is not installed; video playback needs it");
-        }
-        Ok(VideoSource { path: path.into(), size, fps: fps.clamp(1, 60) as u32, proc: None })
+        };
+        Ok(VideoSource { ffmpeg, path: path.into(), size, fps: fps.clamp(1, 60) as u32, proc: None })
     }
 
     fn start(&mut self) -> anyhow::Result<()> {
         let (w, h) = self.size;
         let vf = format!("fps={},scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}", self.fps);
-        let child = crate::platform::command("ffmpeg")
+        let child = crate::platform::command(&self.ffmpeg)
             .args(["-loglevel", "error", "-nostdin", "-i", &self.path, "-vf", &vf, "-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())

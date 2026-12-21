@@ -85,12 +85,16 @@ LConnect deliberately ships none, so the RAM goes through OpenRGB as on Linux. O
 Windows LConnect picks the RAM from OpenRGB by itself (`type:ram`) unless
 `openrgb.devices` in the config says otherwise.
 
-1. Install OpenRGB 1.0 or newer. It installs the PawnIO driver it needs for the RAM.
-2. Open OpenRGB and check that both RAM sticks are listed. If they aren't, run it as
-   administrator once.
-3. Settings > General: tick Start at login, Start minimized and Start server
-   (or SDK Server > Start Server for this session only).
-4. LConnect connects within a few seconds and the sticks appear under Lighting.
+1. Install OpenRGB 1.0 or newer (the normal installer, so it lands in
+   `C:\Program Files\OpenRGB`). It installs the PawnIO driver it needs for the RAM.
+2. Open OpenRGB once and check that both RAM sticks are listed, then close it and
+   untick its own Start at login if you set it.
+3. That's it: when LConnect needs the RAM and no OpenRGB server answers, it starts
+   OpenRGB itself as a hidden server (no window, no tray icon) and stops it again
+   when LConnect quits. Run LConnect as administrator (see below) so that OpenRGB
+   can reach the RAM. An OpenRGB you start yourself with its server on is used
+   instead. `"openrgb": {"launch": false}` in the config turns this off, and
+   `"path": "D:\\Tools\\OpenRGB\\OpenRGB.exe"` points at another install.
 
 If you only want one fixed colour, set it in OpenRGB, press Save To Device, and close
 OpenRGB: the RAM keeps the colour with nothing running.
@@ -138,8 +142,10 @@ Intel CPUs aren't covered yet (only AMD Ryzen).
 
 ## Video backgrounds on the AIO screen
 
-Video needs `ffmpeg.exe` on the PATH, as on Linux (for example `winget install
-Gyan.FFmpeg`). Pictures, GIFs and the dashboard layouts need nothing extra.
+Video needs ffmpeg, as on Linux: `winget install Gyan.FFmpeg`, or put `ffmpeg.exe`
+next to `lconnect.exe`. LConnect also finds it in winget's folder without a
+restart. Pictures, GIFs and the dashboard layouts need nothing extra. Without
+ffmpeg the screen says "Needs ffmpeg".
 
 ## Building it yourself
 

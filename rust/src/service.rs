@@ -49,6 +49,9 @@ pub struct Service {
     sensors: RwLock<Arc<Sensors>>,
     wireless: Mutex<Option<Arc<WirelessController>>>,
     wireless_retry: Mutex<Option<Instant>>,
+    /// Windows: the OpenRGB server we started (hidden) for the RAM, and when.
+    #[cfg(windows)]
+    openrgb_child: Mutex<(Option<std::process::Child>, Option<Instant>)>,
     panels: Mutex<BTreeMap<String, Arc<LcdPanel>>>,
     rings: Mutex<BTreeMap<String, Arc<LedRing>>>,
     boards: Mutex<BTreeMap<String, Arc<NzxtRgb>>>,
@@ -80,6 +83,8 @@ impl Service {
             sensors: RwLock::new(Arc::new(sensors)),
             wireless: Mutex::new(None),
             wireless_retry: Mutex::new(None),
+            #[cfg(windows)]
+            openrgb_child: Mutex::new((None, None)),
             panels: Mutex::new(BTreeMap::new()),
             rings: Mutex::new(BTreeMap::new()),
             boards: Mutex::new(BTreeMap::new()),
@@ -203,6 +208,70 @@ impl Service {
             c.close();
         }
         self.bridge().disconnect();
+        #[cfg(windows)]
+        if let Some(mut c) = self.openrgb_child.lock().0.take() {
+            log::info!("Stopping the OpenRGB server LConnect started");
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
+
+    /// Windows: no NixOS service runs OpenRGB, so when LConnect is meant to drive
+    /// OpenRGB devices (the RAM) and no server answers, start OpenRGB itself as a
+    /// headless SDK server (no window, no tray icon). It inherits our rights, so with
+    /// LConnect running as administrator it can reach the RAM. An OpenRGB the user
+    /// started is left alone; ours is stopped with LConnect. `openrgb.launch: false`
+    /// turns this off, `openrgb.path` points at a non-standard install.
+    #[cfg(windows)]
+    fn ensure_openrgb(&self, cfg: &Value) {
+        let o = cfg.get("openrgb").cloned().unwrap_or(Value::Null);
+        if !config::truthy(o.get("enabled").or(Some(&json!(true))))
+            || !config::truthy(o.get("launch").or(Some(&json!(true))))
+            || config::openrgb_selectors(cfg).is_empty()
+        {
+            return;
+        }
+        let host = o.s_or("host", "127.0.0.1").to_string();
+        if !matches!(host.as_str(), "127.0.0.1" | "localhost" | "::1") || self.bridge().connected() {
+            return;
+        }
+        let mut st = self.openrgb_child.lock();
+        if let Some(c) = st.0.as_mut() {
+            match c.try_wait() {
+                Ok(None) => return, // still starting up (detection takes a while)
+                _ => {
+                    log::warn!("The OpenRGB server LConnect started has exited");
+                    st.0 = None;
+                }
+            }
+        }
+        if st.1.map(|t| t.elapsed() < Duration::from_secs(60)).unwrap_or(false) {
+            return;
+        }
+        // the server may just not be up yet if something else started it
+        if std::net::TcpStream::connect_timeout(&(std::net::Ipv4Addr::LOCALHOST, o.f_or("port", 6742.0) as u16).into(), Duration::from_millis(300)).is_ok() {
+            return;
+        }
+        st.1 = Some(Instant::now());
+        let Some(exe) = crate::platform::find_openrgb(o.get("path").and_then(|p| p.as_str())) else {
+            self.set_error("openrgb-launch", "OpenRGB isn't installed where LConnect looks (set openrgb.path in the config), so the RAM can't be lit");
+            return;
+        };
+        let port = (o.f_or("port", 6742.0) as u16).to_string();
+        let mut cmd = crate::platform::command(&exe);
+        // command-line options alone = no window; --server keeps it running
+        cmd.args(["--server", "--server-port", &port]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+        if let Some(dir) = exe.parent() {
+            cmd.current_dir(dir);
+        }
+        match cmd.spawn() {
+            Ok(c) => {
+                log::info!("Started OpenRGB in the background: {}", exe.display());
+                self.clear_error("openrgb-launch");
+                st.0 = Some(c);
+            }
+            Err(e) => self.set_error("openrgb-launch", format!("cannot start OpenRGB ({}): {e}", exe.display())),
+        }
     }
 
     fn loop_every(self: &Arc<Self>, interval: Duration, f: impl Fn(&Arc<Self>)) {
@@ -257,6 +326,8 @@ impl Service {
     // devices
 
     pub fn scan(self: &Arc<Self>) {
+        #[cfg(windows)]
+        self.ensure_openrgb(&self.cfg());
         // A dongle that doesn't answer takes up to ~90 s to give up on; don't retry
         // that on every 5 s scan.
         let wait_wireless = self.wireless_retry.lock().map(|t| t.elapsed() < Duration::from_secs(60)).unwrap_or(false);
@@ -894,7 +965,8 @@ impl Service {
                     if let Some(mut s) = source.take() {
                         s.close();
                     }
-                    source = Some(Box::new(render::StaticSource(render::render_text(size, &json!({"text": "Media error", "accent": "#ff5050"})))));
+                    let what = if e.to_string().contains("ffmpeg") { "Needs ffmpeg" } else { "Media error" };
+                    source = Some(Box::new(render::StaticSource(render::render_text(size, &json!({"text": what, "accent": "#ff5050"})))));
                     applied = Some(sig);
                     if self.wait(Duration::from_secs(2)) {
                         break;
