@@ -85,8 +85,11 @@ LConnect deliberately ships none, so the RAM goes through OpenRGB as on Linux. O
 Windows LConnect picks the RAM from OpenRGB by itself (`type:ram`) unless
 `openrgb.devices` in the config says otherwise.
 
-1. Install OpenRGB 1.0 or newer (the normal installer, so it lands in
-   `C:\Program Files\OpenRGB`). It installs the PawnIO driver it needs for the RAM.
+1. Install OpenRGB 1.0 or newer: the normal installer (it lands in
+   `C:\Program Files\OpenRGB`), or unzip OpenRGB's portable Windows zip into the
+   `OpenRGB` folder next to `lconnect.exe`, so that `OpenRGB\OpenRGB.exe` sits
+   beside LConnect. LConnect looks there first. OpenRGB uses the PawnIO driver
+   for the RAM; its installer adds it.
 2. Open OpenRGB once and check that both RAM sticks are listed, then close it and
    untick its own Start at login if you set it.
 3. That's it: when LConnect needs the RAM and no OpenRGB server answers, it starts
