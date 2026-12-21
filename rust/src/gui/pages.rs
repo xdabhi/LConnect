@@ -156,7 +156,7 @@ pub fn overview(ui: &mut Ui, sh: &mut Shared, t: &Tokens) {
 }
 
 // ---------------------------------------------------------------------------
-const MB_NOTE_OFF: &str = "MB RPM Sync isn't supported on Linux yet, so LConnect always sets the speed.";
+const MB_NOTE_OFF: &str = "MB RPM Sync isn't supported in LConnect yet, so LConnect always sets the speed.";
 
 #[derive(Default)]
 pub struct Cooling {
@@ -218,7 +218,7 @@ impl Cooling {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let mut on = !synced.is_empty();
                     w::toggle(ui, t, &mut on, false)
-                        .on_hover_text("Letting the motherboard's fan header set the speed isn't supported on Linux yet, so LConnect always sets the speed itself.");
+                        .on_hover_text("Letting the motherboard's fan header set the speed isn't supported in LConnect yet, so LConnect always sets the speed itself.");
                     ui.label(RichText::new("MB RPM Sync").color(t.disabled));
                 });
             });
@@ -227,11 +227,18 @@ impl Cooling {
                     w::muted(ui, t, MB_NOTE_OFF);
                 } else {
                     w::colored(ui, t.warning, format!(
-                        "MB RPM Sync is on for {}: those fans follow the motherboard and ignore the speed set here. LConnect can't switch it off yet, so turn it off once in L-Connect 3 on Windows.",
+                        "MB RPM Sync is on for {}: those fans follow the motherboard and ignore the speed set here. LConnect can't switch it off yet, so turn it off once in L-Connect 3.",
                         synced.join(", ")
                     ));
                 }
             });
+            if cfg!(windows) && sh.values.get("cpu_temp").and_then(|v| v.as_f64()).is_none() {
+                w::colored(
+                    ui,
+                    t.warning,
+                    "Windows gives LConnect no CPU temperature, so groups that follow CPU run at full speed for safety. Pick Coolant (with the Coolant preset) or GPU as their temperature.",
+                );
+            }
             ui.add_space(6.0);
             if groups.is_empty() {
                 w::muted(ui, t, "No fan groups found. Wireless fans, wireless AIOs and HydroShift II pumps show up here.");
