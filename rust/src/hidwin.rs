@@ -88,6 +88,19 @@ pub fn next_report(layout: &ReportLayout, data: &[u8]) -> (Vec<u8>, usize) {
     }
 }
 
+/// A HidApi that has only looked at these VID:PIDs (pid 0 = any). Reading every HID
+/// device's strings, as a full listing does, can stall on some other busy device.
+#[cfg(windows)]
+pub fn hid_api(ids: &[(u16, u16)]) -> hidapi::HidResult<hidapi::HidApi> {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(hidapi::HidApi::disable_device_discovery);
+    let mut api = hidapi::HidApi::new()?;
+    for &(vid, pid) in ids {
+        api.add_devices(vid, pid)?;
+    }
+    Ok(api)
+}
+
 #[cfg(windows)]
 pub struct HidPort {
     dev: Mutex<hidapi::HidDevice>,
@@ -106,7 +119,9 @@ impl HidPort {
     /// Find the HID collection for `interface` of the `index`th device with this VID:PID.
     /// Ok(None) means the interface isn't HID (use libusb).
     pub fn open(vid: u16, pid: u16, interface: u8, index: usize, name: &str) -> UsbResult<Option<HidPort>> {
-        let api = hidapi::HidApi::new().map_err(|e| UsbError(format!("{name}: HID unavailable ({e})")))?;
+        // Only look closely at this VID:PID: reading every HID device's strings can
+        // stall on some other busy device.
+        let api = hid_api(&[(vid, pid)]).map_err(|e| UsbError(format!("{name}: HID unavailable ({e})")))?;
         let mut cands: Vec<(bool, String, hidapi::HidDevice, ReportLayout)> = vec![];
         let mut seen_hid = false;
         for info in api.device_list() {

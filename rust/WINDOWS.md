@@ -18,6 +18,18 @@ No installer and no drivers. Unzip anywhere, for example `%LOCALAPPDATA%\LConnec
 1. Quit L-Connect 3, NZXT CAM and TRCC, including their tray icons, and stop them
    starting with Windows (Task Manager > Startup apps). Two programs talking to the
    same controller at once give flickering lights and wrong fan speeds.
+   L-Connect 3 also leaves two Windows services running that keep using the fan
+   dongles and the HydroShift. In a Command Prompt opened as administrator:
+
+   ```
+   sc stop LConnectServiceWatcher
+   sc stop LConnectService
+   sc config LConnectServiceWatcher start= disabled
+   sc config LConnectService start= disabled
+   ```
+
+   The watcher goes first because it restarts the service. To undo, run the two
+   `sc config` lines with `start= auto`, or reinstall L-Connect 3.
 2. Double-click `lconnect-gui.exe`. If it says the daemon isn't running, press
    **Start daemon**. That starts the background mode (an LConnect icon appears in
    the notification area) and the window connects to it.
@@ -41,8 +53,11 @@ everything.
 
 ## Where things are
 
-* Settings: `%APPDATA%\lconnect\config.json` (same format as on Linux, so you can
-  copy your Linux `~/.config/lconnect/config.json` over).
+* Settings: `%APPDATA%\lconnect\config.json`, the same format as on Linux. With
+  LConnect quit, copy your Linux `~/.config/lconnect/config.json` there to get the
+  same curves, colours and screen layouts. The default for a fresh config is a
+  rainbow wave on everything, which LConnect streams to OpenRGB devices such as the
+  RAM many times a second; pick Static for them if they flicker.
 * Log of the background mode: `%LOCALAPPDATA%\lconnect\lconnect.log`.
 * The window and CLI talk to the daemon over the named pipe
   `\\.\pipe\lconnect-<your user name>`.

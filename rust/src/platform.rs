@@ -69,6 +69,41 @@ pub fn state_base() -> PathBuf {
     std::env::var("XDG_STATE_HOME").ok().filter(|s| !s.is_empty()).map(PathBuf::from).unwrap_or_else(|| crate::config::home().join(".local/state"))
 }
 
+/// Vendor programs that grab the same controllers (Windows): L-Connect 3 and its
+/// background service, NZXT CAM, Thermalright TRCC. Empty elsewhere.
+pub fn conflicting_programs() -> Vec<String> {
+    #[cfg(windows)]
+    {
+        const NAMES: &[&str] = &["l-connect", "lconnect3", "nzxt cam", "trcc"];
+        let out = command("tasklist").args(["/FO", "CSV", "/NH"]).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+        let mut found: Vec<String> = out
+            .lines()
+            .filter_map(|l| l.split(',').next().map(|n| n.trim_matches('"').to_string()))
+            .filter(|n| {
+                let l = n.to_ascii_lowercase();
+                NAMES.iter().any(|k| l.starts_with(k)) && l != "lconnect.exe" && l != "lconnect-gui.exe"
+            })
+            .collect();
+        found.sort();
+        found.dedup();
+        found
+    }
+    #[cfg(not(windows))]
+    {
+        vec![]
+    }
+}
+
+/// " (still running: X, Y)" for error messages, or "".
+pub fn conflict_note() -> String {
+    let p = conflicting_programs();
+    if p.is_empty() {
+        String::new()
+    } else {
+        format!(" Still running: {}. Stop them first (see WINDOWS.md).", p.join(", "))
+    }
+}
+
 /// How to start the daemon, for "not running" messages.
 pub fn start_hint() -> &'static str {
     if cfg!(windows) {

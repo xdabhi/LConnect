@@ -48,6 +48,7 @@ pub struct Service {
     cfg: Mutex<Value>,
     sensors: RwLock<Arc<Sensors>>,
     wireless: Mutex<Option<Arc<WirelessController>>>,
+    wireless_retry: Mutex<Option<Instant>>,
     panels: Mutex<BTreeMap<String, Arc<LcdPanel>>>,
     rings: Mutex<BTreeMap<String, Arc<LedRing>>>,
     boards: Mutex<BTreeMap<String, Arc<NzxtRgb>>>,
@@ -78,6 +79,7 @@ impl Service {
             cfg: Mutex::new(cfg),
             sensors: RwLock::new(Arc::new(sensors)),
             wireless: Mutex::new(None),
+            wireless_retry: Mutex::new(None),
             panels: Mutex::new(BTreeMap::new()),
             rings: Mutex::new(BTreeMap::new()),
             boards: Mutex::new(BTreeMap::new()),
@@ -255,7 +257,10 @@ impl Service {
     // devices
 
     pub fn scan(self: &Arc<Self>) {
-        if self.wireless.lock().is_none() && WirelessController::present() {
+        // A dongle that doesn't answer takes up to ~90 s to give up on; don't retry
+        // that on every 5 s scan.
+        let wait_wireless = self.wireless_retry.lock().map(|t| t.elapsed() < Duration::from_secs(60)).unwrap_or(false);
+        if self.wireless.lock().is_none() && !wait_wireless && WirelessController::present() {
             match WirelessController::open() {
                 Ok(w) => {
                     let me = Arc::downgrade(self);
@@ -268,7 +273,10 @@ impl Service {
                     *self.wireless.lock() = Some(w);
                     self.clear_error("wireless");
                 }
-                Err(e) => self.set_error("wireless", e.to_string()),
+                Err(e) => {
+                    *self.wireless_retry.lock() = Some(Instant::now());
+                    self.set_error("wireless", format!("{e}{}", crate::platform::conflict_note()));
+                }
             }
         }
         for (vidpid, model) in ids::LCD_MODELS {
@@ -280,7 +288,7 @@ impl Service {
                 let panel = match LcdPanel::open(&dev, *model).and_then(|p| p.initialize().map(|_| p)) {
                     Ok(p) => Arc::new(p),
                     Err(e) => {
-                        self.set_error(&key, format!("{}: {e}", model.name));
+                        self.set_error(&key, format!("{}: {e}{}", model.name, crate::platform::conflict_note()));
                         log::warn!("Cannot open {}: {e}", model.name);
                         continue;
                     }

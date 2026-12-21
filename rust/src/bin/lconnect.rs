@@ -636,7 +636,7 @@ fn diag_windows() {
     let run = |args: &[&str]| -> String {
         lconnect::platform::command(args[0]).args(&args[1..]).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default()
     };
-    let suspects = ["connect", "lianli", "lian li", "nzxt", "cam.exe", "trcc", "thermalright", "openrgb", "signalrgb", "icue", "armoury"];
+    let suspects = ["l-connect", "lconnect", "lianli", "lian li", "nzxt", "cam.exe", "trcc", "thermalright", "openrgb", "signalrgb", "icue", "armoury"];
     let mine = ["lconnect.exe", "lconnect-gui.exe"];
     println!("Other programs running that may use the same devices:");
     let mut any = false;
@@ -672,13 +672,32 @@ fn diag_windows() {
         println!("  none found");
     }
     println!("HID interfaces of the supported devices:");
-    match hidapi::HidApi::new() {
+    // listing HID devices can stall on a busy device; don't let it hold up the rest
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(hid_listing());
+    });
+    match rx.recv_timeout(Duration::from_secs(15)) {
+        Ok(lines) => {
+            for l in lines {
+                println!("{l}");
+            }
+        }
+        Err(_) => println!("  (Windows didn't finish listing HID devices within 15 s; skipping)"),
+    }
+}
+
+#[cfg(windows)]
+fn hid_listing() -> Vec<String> {
+    let mut out = vec![];
+    let api = lconnect::hidwin::hid_api(&[(0x0416, 0), (0x1a86, 0), (0x1cbe, 0), (0x1e71, 0)]);
+    match api {
         Ok(api) => {
             let vids = [0x0416u16, 0x1a86, 0x1cbe, 0x1e71];
             let mut n = 0;
             for d in api.device_list().filter(|d| vids.contains(&d.vendor_id())) {
                 n += 1;
-                println!(
+                out.push(format!(
                     "  {:04x}:{:04x} interface {} usage page {:04x} usage {:04x} {}",
                     d.vendor_id(),
                     d.product_id(),
@@ -686,14 +705,15 @@ fn diag_windows() {
                     d.usage_page(),
                     d.usage(),
                     d.product_string().unwrap_or("")
-                );
+                ));
             }
             if n == 0 {
-                println!("  none");
+                out.push("  none".into());
             }
         }
-        Err(e) => println!("  HID unavailable: {e}"),
+        Err(e) => out.push(format!("  HID unavailable: {e}")),
     }
+    out
 }
 
 fn cmd_diag(test_pattern: bool, polls: u32) {
