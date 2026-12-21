@@ -217,6 +217,8 @@ struct Conn {
     version: u32,
     controllers: Vec<Controller>,
     direct: std::collections::HashSet<String>,
+    /// last colours sent per device, and when
+    sent: std::collections::HashMap<String, (Vec<Rgb>, Instant)>,
 }
 
 impl Conn {
@@ -270,6 +272,7 @@ impl Conn {
         }
         self.controllers = out;
         self.direct.clear();
+        self.sent.clear();
         Ok(())
     }
 
@@ -314,6 +317,12 @@ pub struct OpenRgbBridge {
 }
 
 const RETRY: Duration = Duration::from_secs(10);
+/// Send the same colours again at most this often (it re-asserts them if something
+/// else changed the device; a reconnect always sends them again).
+const RESEND_SAME: Duration = Duration::from_secs(30);
+/// Fastest an animated effect is sent to one OpenRGB device. On Windows the RAM sits
+/// behind a slow SMBus driver, and a flood of updates makes OpenRGB fall behind.
+const MIN_FRAME: Duration = Duration::from_millis(if cfg!(windows) { 100 } else { 0 });
 
 impl OpenRgbBridge {
     pub fn new(host: &str, port: u16) -> Self {
@@ -335,7 +344,7 @@ impl OpenRgbBridge {
         stream.set_read_timeout(Some(Duration::from_secs(5)))?;
         stream.set_write_timeout(Some(Duration::from_secs(5)))?;
         stream.set_nodelay(true)?;
-        let mut c = Conn { stream, version: 0, controllers: vec![], direct: Default::default() };
+        let mut c = Conn { stream, version: 0, controllers: vec![], direct: Default::default(), sent: Default::default() };
         c.send(0, REQUEST_PROTOCOL_VERSION, &CLIENT_PROTOCOL.to_le_bytes())?;
         // Servers older than protocol 1 never answer this request.
         c.stream.set_read_timeout(Some(Duration::from_millis(1000)))?;
@@ -475,6 +484,14 @@ impl OpenRgbBridge {
         if n == 0 {
             return;
         }
+        let frame: Vec<Rgb> = (0..n).map(|i| colors.get(i).copied().unwrap_or((0, 0, 0))).collect();
+        if let Some((last, at)) = c.sent.get(dev_id) {
+            let age = at.elapsed();
+            if (*last == frame && age < RESEND_SAME) || age < MIN_FRAME {
+                return;
+            }
+        }
+        c.sent.insert(dev_id.to_string(), (frame.clone(), Instant::now()));
         let res = (|| -> std::io::Result<()> {
             if !c.direct.contains(dev_id) {
                 // The server picks the device's Direct mode, else Custom, else Static.
@@ -484,8 +501,7 @@ impl OpenRgbBridge {
             let mut payload = Vec::with_capacity(6 + 4 * n);
             payload.extend_from_slice(&((6 + 4 * n) as u32).to_le_bytes());
             payload.extend_from_slice(&(n as u16).to_le_bytes());
-            for i in 0..n {
-                let (r, g, b) = colors.get(i).copied().unwrap_or((0, 0, 0));
+            for &(r, g, b) in &frame {
                 payload.extend_from_slice(&[r, g, b, 0]);
             }
             c.send(index, UPDATE_LEDS, &payload)
