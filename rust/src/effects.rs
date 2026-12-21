@@ -23,6 +23,15 @@ pub const EFFECTS: &[(&str, &str)] = &[
     ("wave", "Color wave"),
     ("twinkle", "Twinkle"),
     ("gradient", "Gradient"),
+    ("strobe", "Strobe"),
+    ("heartbeat", "Heartbeat"),
+    ("marquee", "Marquee"),
+    ("alternating", "Alternating"),
+    ("scanner", "Scanner"),
+    ("candle", "Candle"),
+    ("starry_night", "Starry night"),
+    ("rainbow_breathing", "Rainbow breathing"),
+    ("aurora", "Aurora"),
 ];
 
 pub fn is_animated(effect: &str) -> bool {
@@ -260,11 +269,104 @@ pub fn frame(spec: &Value, t: f64, zones: &[usize]) -> Vec<Rgb> {
                 scale(color, f)
             })
             .collect(),
+        // One flash per colour each period.
+        "strobe" => {
+            let n = cols.len() as f64;
+            let x = phase.rem_euclid(1.0) * n;
+            let on = x.fract() < 0.25;
+            let color = cols[(x as usize).min(cols.len() - 1)];
+            vec![if on { color } else { (0, 0, 0) }; total]
+        }
+        // Two quick beats, then rest.
+        "heartbeat" => {
+            let x = phase.rem_euclid(1.0);
+            let beat = |c: f64, w: f64| (-((x - c) / w).powi(2)).exp();
+            let f = beat(0.1, 0.04).max(0.7 * beat(0.28, 0.05));
+            vec![scale(cols[0], 0.04 + 0.96 * f); total]
+        }
+        // Every third LED lit, stepping along; with two colours or more the gaps take the second.
+        "marquee" => {
+            let step = (phase.rem_euclid(1.0) * 6.0).floor() as usize;
+            let gap = if cols.len() > 1 { cols[1] } else { (0, 0, 0) };
+            per_zone(zones, |_, i, _| if (i + step) % 3 == 0 { cols[0] } else { gap })
+        }
+        // Neighbouring LEDs take alternate colours, swapping smoothly twice a period.
+        "alternating" => {
+            let a = cols[0];
+            let b = if cols.len() > 1 { cols[1] } else { (0, 0, 0) };
+            let f = 0.5 - 0.5 * (2.0 * PI * phase).cos();
+            per_zone(zones, |_, i, _| if i % 2 == 0 { mix(a, b, f) } else { mix(b, a, f) })
+        }
+        // A bright eye with a short tail sweeping back and forth (Larson scanner).
+        "scanner" => {
+            let x = phase.rem_euclid(1.0);
+            let pos = if x < 0.5 { x * 2.0 } else { 2.0 - x * 2.0 };
+            per_zone(zones, |zi, i, n| {
+                let p = if n > 1 { i as f64 / (n - 1) as f64 } else { 0.0 };
+                let d = (p - pos).abs() * n as f64;
+                scale(cols[zi % cols.len()], (1.0 - d / 2.5).max(0.0))
+            })
+        }
+        // Flicker in the first colour: each LED wavers on its own (a sum of sines, so it loops).
+        "candle" => (0..total)
+            .map(|i| {
+                let mut rnd = Mt::python_seed((i * 104_729 + 17) as u32);
+                let (a, b, c) = (rnd.random(), rnd.random(), rnd.random());
+                let w = 2.0 * PI * phase;
+                let f = 0.72 + 0.12 * (3.0 * w + 6.28 * a).sin() + 0.09 * (7.0 * w + 6.28 * b).sin() + 0.07 * (13.0 * w + 6.28 * c).sin();
+                scale(cols[0], f)
+            })
+            .collect(),
+        // The first colour dimmed, with stars of the other colours (white if none) fading in and out.
+        "starry_night" => {
+            let base = scale(cols[0], 0.25);
+            let stars: Vec<Rgb> = if cols.len() > 1 { cols[1..].to_vec() } else { vec![(255, 255, 255)] };
+            (0..total)
+                .map(|i| {
+                    let mut rnd = Mt::python_seed((i * 6007 + 3) as u32);
+                    let offset = rnd.random();
+                    let star = stars[rnd.randbelow(stars.len())];
+                    let x = (phase + offset).rem_euclid(1.0);
+                    let f = if x < 0.3 { (PI * x / 0.3).sin() } else { 0.0 };
+                    mix(base, star, f)
+                })
+                .collect()
+        }
+        // Breathing three times a period while the hue goes round once.
+        "rainbow_breathing" => {
+            let level = 0.5 - 0.5 * (2.0 * PI * phase * 3.0).cos();
+            vec![scale(hsv(phase, 1.0, 1.0), 0.03 + 0.97 * level); total]
+        }
+        // Slow drifting bands blending the colours (two sines, so it loops).
+        "aurora" => {
+            let c = if cols.len() > 1 { cols.clone() } else { vec![cols[0], scale(cols[0], 0.15)] };
+            (0..total)
+                .map(|i| {
+                    let p = i as f64 / totf;
+                    let w = 2.0 * PI * phase;
+                    let x = 0.5 + 0.3 * (2.0 * PI * p + w).sin() + 0.2 * (2.0 * PI * 2.0 * p - 2.0 * w).sin();
+                    let mut c2 = c.clone();
+                    c2.push(c[0]);
+                    pick(&c2, x.clamp(0.0, 0.999) * (c.len() as f64) / (c2.len() as f64))
+                })
+                .collect()
+        }
         _ => vec![cols[0]; total],
     };
     if bright < 1.0 {
         for c in out.iter_mut() {
             *c = scale(*c, bright);
+        }
+    }
+    out
+}
+
+/// One colour per LED, laid out zone by zone: `f(zone, index in zone, zone size)`.
+fn per_zone(zones: &[usize], f: impl Fn(usize, usize, usize) -> Rgb) -> Vec<Rgb> {
+    let mut out = Vec::with_capacity(zones.iter().sum());
+    for (zi, &n) in zones.iter().enumerate() {
+        for i in 0..n {
+            out.push(f(zi, i, n));
         }
     }
     out
@@ -470,6 +572,28 @@ mod tests {
             assert!(!frames.is_empty() && interval >= 10);
         }
         assert_eq!(hsv(0.0, 1.0, 1.0), (255, 0, 0));
+        // every effect loops: one period later it looks the same (uploaded loops depend on it)
+        for (name, _) in EFFECTS {
+            for cols in [json!(["#ff0000"]), json!(["#ff0000", "#00ff00", "#0000ff"])] {
+                let spec = json!({"effect": name, "colors": cols, "speed": 50});
+                let p = loop_period(&spec).unwrap_or(1.0);
+                for t in [0.013, 0.37, 1.9] {
+                    let a = frame(&spec, t, &[8, 16]);
+                    let b = frame(&spec, t + p, &[8, 16]);
+                    let close = a.iter().zip(&b).all(|(x, y)| (x.0 as i32 - y.0 as i32).abs() <= 2 && (x.1 as i32 - y.1 as i32).abs() <= 2 && (x.2 as i32 - y.2 as i32).abs() <= 2);
+                    assert!(close, "{name} doesn't loop");
+                }
+            }
+        }
+        // strobe: one flash per colour, dark in between
+        let s3 = json!({"effect": "strobe", "colors": ["#ff0000", "#00ff00"], "speed": 50});
+        let p = period_seconds(50.0);
+        assert_eq!(frame(&s3, 0.01 * p, &[1])[0], (255, 0, 0));
+        assert_eq!(frame(&s3, 0.3 * p, &[1])[0], (0, 0, 0));
+        assert_eq!(frame(&s3, 0.51 * p, &[1])[0], (0, 255, 0));
+        // marquee: every third LED
+        let m = frame(&json!({"effect": "marquee", "colors": ["#ffffff"]}), 0.0, &[6]);
+        assert_eq!(m.iter().filter(|c| **c == (255, 255, 255)).count(), 2);
         // a zone with its own effect and brightness, the rest on the whole-device one
         let spec = json!({"effect": "static", "colors": ["#ffffff"], "brightness": 100,
             "regions": {"zone:1": {"effect": "static", "colors": ["#ffffff"], "brightness": 20}}});
