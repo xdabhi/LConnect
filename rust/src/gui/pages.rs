@@ -849,7 +849,12 @@ impl RamCooler {
                     ),
                 );
                 if v.get("mem_temp").and_then(|x| x.as_f64()).is_none() {
-                    w::muted(ui, t, "No memory temperature sensor found (spd5118 / jc42).");
+                    let note = if cfg!(windows) {
+                        "Windows doesn't give programs the RAM temperature without a kernel driver, so the cooler can show speed and GB used here, not temperature."
+                    } else {
+                        "No memory temperature sensor found (spd5118 / jc42)."
+                    };
+                    w::muted(ui, t, note);
                 }
                 ui.add_space(10.0);
                 w::card(ui, t, |ui| {

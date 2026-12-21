@@ -629,12 +629,81 @@ fn cmd_config(action: &str) {
     }
 }
 
+/// Windows: what else might hold the devices, and how Windows exposes each one.
+#[cfg(windows)]
+fn diag_windows() {
+    let lower = |s: &str| s.to_ascii_lowercase();
+    let run = |args: &[&str]| -> String {
+        lconnect::platform::command(args[0]).args(&args[1..]).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default()
+    };
+    let suspects = ["connect", "lianli", "lian li", "nzxt", "cam.exe", "trcc", "thermalright", "openrgb", "signalrgb", "icue", "armoury"];
+    let mine = ["lconnect.exe", "lconnect-gui.exe"];
+    println!("Other programs running that may use the same devices:");
+    let mut any = false;
+    for line in run(&["tasklist", "/FO", "CSV", "/NH"]).lines() {
+        let name = line.split(',').next().unwrap_or("").trim_matches('"').to_string();
+        let l = lower(&name);
+        if !mine.contains(&l.as_str()) && suspects.iter().any(|s| l.contains(s)) {
+            println!("  process {name}");
+            any = true;
+        }
+    }
+    let svc = run(&["sc", "query", "type=", "service", "state=", "all"]);
+    let mut current = String::new();
+    let mut matched = false;
+    for line in svc.lines() {
+        let t = line.trim();
+        if let Some(n) = t.strip_prefix("SERVICE_NAME:") {
+            current = n.trim().to_string();
+            matched = false;
+        } else if let Some(d) = t.strip_prefix("DISPLAY_NAME:") {
+            let d = d.trim();
+            matched = suspects.iter().any(|s| lower(d).contains(s) || lower(&current).contains(s));
+            if matched {
+                print!("  service {current} ({d})");
+                any = true;
+            }
+        } else if t.starts_with("STATE") && matched {
+            println!(": {}", t.split_whitespace().last().unwrap_or("?"));
+            matched = false;
+        }
+    }
+    if !any {
+        println!("  none found");
+    }
+    println!("HID interfaces of the supported devices:");
+    match hidapi::HidApi::new() {
+        Ok(api) => {
+            let vids = [0x0416u16, 0x1a86, 0x1cbe, 0x1e71];
+            let mut n = 0;
+            for d in api.device_list().filter(|d| vids.contains(&d.vendor_id())) {
+                n += 1;
+                println!(
+                    "  {:04x}:{:04x} interface {} usage page {:04x} usage {:04x} {}",
+                    d.vendor_id(),
+                    d.product_id(),
+                    d.interface_number(),
+                    d.usage_page(),
+                    d.usage(),
+                    d.product_string().unwrap_or("")
+                );
+            }
+            if n == 0 {
+                println!("  none");
+            }
+        }
+        Err(e) => println!("  HID unavailable: {e}"),
+    }
+}
+
 fn cmd_diag(test_pattern: bool, polls: u32) {
     use lconnect::devices::lcd::LcdPanel;
     use lconnect::devices::wireless::{mac_str, WirelessController};
     use lconnect::ids;
     use lconnect::usbio::{find_all, locate};
 
+    #[cfg(windows)]
+    diag_windows();
     println!("Known Lian Li USB devices:");
     let mut all: Vec<(u16, u16)> = ids::TX_IDS.iter().chain(ids::RX_IDS).copied().collect();
     all.extend(ids::LCD_MODELS.iter().map(|m| m.0));

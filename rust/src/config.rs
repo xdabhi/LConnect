@@ -171,7 +171,9 @@ pub fn openrgb_selectors(cfg: &Value) -> Vec<String> {
             let env = std::env::var("LCONNECT_OPENRGB_DEVICES").unwrap_or_default();
             let env = env.trim();
             if env.is_empty() {
-                return vec![];
+                // Windows has no NixOS module to pick devices; the RAM is the usual one
+                // and leaving the rest alone keeps OpenRGB off the Lian Li controllers.
+                return if cfg!(windows) { vec!["type:ram".to_string()] } else { vec![] };
             }
             match serde_json::from_str::<Value>(env) {
                 Ok(Value::Array(a)) => a,

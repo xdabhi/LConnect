@@ -65,12 +65,27 @@ happy to leave L-Connect behind.
 ### RAM lighting
 
 Windows only lets programs with a kernel driver talk to the RAM's lighting chip, and
-LConnect deliberately ships none. Two choices:
+LConnect deliberately ships none, so the RAM goes through OpenRGB as on Linux. On
+Windows LConnect picks the RAM from OpenRGB by itself (`type:ram`) unless
+`openrgb.devices` in the config says otherwise.
 
-* Set the colour once in OpenRGB and save it to the RAM ("Save To Device"). The RAM
-  keeps it with no program running.
-* Or keep OpenRGB running with its SDK server on (Settings > SDK Server > Start, or
-  `OpenRGB.exe --server --startminimized`) and pick the RAM in LConnect as on Linux.
+1. Install OpenRGB 1.0 or newer. It installs the PawnIO driver it needs for the RAM.
+2. Open OpenRGB and check that both RAM sticks are listed. If they aren't, run it as
+   administrator once.
+3. Settings > General: tick Start at login, Start minimized and Start server
+   (or SDK Server > Start Server for this session only).
+4. LConnect connects within a few seconds and the sticks appear under Lighting.
+
+If you only want one fixed colour, set it in OpenRGB, press Save To Device, and close
+OpenRGB: the RAM keeps the colour with nothing running.
+
+### When a device is missing
+
+1. Quit LConnect from its tray icon (it holds the devices while it runs).
+2. In the LConnect folder, run `lconnect.exe diag` in a terminal and keep the output.
+   It lists other programs and services that may still hold the devices, how
+   Windows exposes each device, and the exact error for each one.
+3. Start LConnect again.
 
 ## Sensors
 
@@ -81,7 +96,7 @@ LConnect deliberately ships none. Two choices:
 | CPU load, clock, RAM used | Windows counters |
 | RAM speed | SMBIOS (no admin needed) |
 | CPU temperature | The ACPI thermal zone. Windows has no driver-free way to read the Ryzen's own sensor, and on some boards this zone is a fixed number. For fan curves, the liquid temperature is the better source for the radiator fans and pump. |
-| RAM temperature | Not available without a driver |
+| RAM temperature | Not available: Windows needs a kernel driver for the RAM's sensor, so the MC-3 can show RAM speed and GB used but not temperature |
 
 ## Video backgrounds on the AIO screen
 

@@ -224,7 +224,19 @@ impl UsbBulk {
         } else {
             "Check the udev rules and the lconnect group."
         };
-        let handle = dev.open().map_err(|e| UsbError(format!("{}: cannot open ({e}). {hint}", self.name)))?;
+        let handle = dev.open().map_err(|e| {
+            let hint = match e {
+                // Windows: WinUSB lets one program at a time open a device
+                rusb::Error::Access | rusb::Error::Busy if cfg!(windows) => {
+                    "Another program has it open: quit L-Connect 3 completely (tray icon too) and check Task Manager for its background processes and services."
+                }
+                rusb::Error::NotSupported | rusb::Error::NotFound if cfg!(windows) => {
+                    "Windows has no WinUSB driver on it, so no program but its vendor's can talk to it. Send `lconnect diag` before changing drivers."
+                }
+                _ => hint,
+            };
+            UsbError(format!("{}: cannot open ({e}). {hint}", self.name))
+        })?;
         if let Ok(true) = handle.kernel_driver_active(self.interface) {
             if handle.detach_kernel_driver(self.interface).is_ok() {
                 log::debug!("{}: detached kernel driver", self.name);
