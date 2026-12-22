@@ -7,7 +7,7 @@ use crate::devices::lcd::LcdPanel;
 use crate::devices::led_ring::LedRing;
 use crate::devices::nzxt::{self, NzxtRgb};
 use crate::devices::thermalright as tr;
-use crate::devices::wireless::{build_aio_params, mac_str, AioInputs, WirelessController};
+use crate::devices::wireless::{build_aio_params, mac_str, AioInputs, WirelessController, WirelessDevice};
 use crate::effects;
 use crate::devices::wireless::Rgb;
 use crate::ipc::{Dispatch, IpcServer};
@@ -64,6 +64,8 @@ pub struct Service {
     errors: Mutex<BTreeMap<String, String>>,
     light_dirty: AtomicBool,
     applied_light: Mutex<BTreeMap<String, String>>,
+    /// Wireless uploads: id -> (seen on the device, resends, effect key).
+    light_confirm: Mutex<BTreeMap<String, (bool, u32, String)>>,
     screen_frames: Mutex<BTreeMap<String, f64>>,
     threads: Mutex<Vec<JoinHandle<()>>>,
     stop: Mutex<bool>,
@@ -97,6 +99,7 @@ impl Service {
             errors: Mutex::new(BTreeMap::new()),
             light_dirty: AtomicBool::new(true),
             applied_light: Mutex::new(BTreeMap::new()),
+            light_confirm: Mutex::new(BTreeMap::new()),
             screen_frames: Mutex::new(BTreeMap::new()),
             threads: Mutex::new(Vec::new()),
             stop: Mutex::new(false),
@@ -755,7 +758,9 @@ impl Service {
         let start = Instant::now();
         let frame = Duration::from_secs_f64(1.0 / STREAM_FPS);
         while !self.stopped() {
-            let force = self.light_dirty.load(Ordering::SeqCst) || targets.is_empty() || last_static.map(|t| t.elapsed() > Duration::from_secs(5)).unwrap_or(true);
+            // Check again every second while a wireless upload hasn't shown up on its device.
+            let recheck = if self.light_confirm.lock().values().any(|c| !c.0 && c.1 < 5) { Duration::from_secs(1) } else { Duration::from_secs(5) };
+            let force = self.light_dirty.load(Ordering::SeqCst) || targets.is_empty() || last_static.map(|t| t.elapsed() > recheck).unwrap_or(true);
             if force {
                 self.light_dirty.store(false, Ordering::SeqCst);
                 let cfg = self.cfg();
@@ -802,6 +807,44 @@ impl Service {
         }
     }
 
+    /// RF uploads get lost now and then. Until the device reports the effect we sent,
+    /// send it again every 2 s (5 times at most); once it has, only a change on the
+    /// device (a power cycle) sends it again.
+    fn upload_needs_resend(&self, id: &str, dev: &WirelessDevice, sent: [u8; 4], at: Instant) -> bool {
+        let mut c = self.light_confirm.lock();
+        let entry = c.entry(id.to_string()).or_insert((false, 0, String::new()));
+        // only trust a report made after the upload
+        if dev.mb_sync || dev.last_seen < at + Duration::from_millis(300) {
+            return false;
+        }
+        if dev.effect_index == sent {
+            if !entry.0 {
+                log::debug!("{id} shows the uploaded effect after {} resend(s)", entry.1);
+            }
+            entry.0 = true;
+            entry.1 = 0;
+            return false;
+        }
+        if entry.0 {
+            if at.elapsed() > Duration::from_secs(3) {
+                log::info!("{id} lost its effect (power cycle?); re-uploading");
+                entry.0 = false;
+                entry.1 = 0;
+                return true;
+            }
+            return false;
+        }
+        if entry.1 >= 5 {
+            return false;
+        }
+        if at.elapsed() > Duration::from_secs(2) {
+            entry.1 += 1;
+            log::info!("{id} hasn't taken the new effect yet; sending it again ({}/5)", entry.1);
+            return true;
+        }
+        false
+    }
+
     fn apply_hardware_lighting(&self, targets: &[Target]) {
         let wireless = self.wireless.lock().clone();
         for tg in targets {
@@ -812,8 +855,7 @@ impl Service {
             if tg.kind == "wireless" && self.applied_light.lock().get(&tg.id) == Some(&key) {
                 if let Some(w) = &wireless {
                     if let (Some(dev), Some((sent, at))) = (w.get(&tg.id), w.uploaded_effect(&tg.id)) {
-                        if dev.effect_index != sent && !dev.mb_sync && at.elapsed() > Duration::from_secs(15) {
-                            log::info!("{} lost its effect (power cycle?); re-uploading", tg.id);
+                        if self.upload_needs_resend(&tg.id, &dev, sent, at) {
                             self.applied_light.lock().remove(&tg.id);
                         }
                     }
@@ -854,6 +896,12 @@ impl Service {
             })();
             match res {
                 Ok(()) => {
+                    if tg.kind == "wireless" {
+                        let mut c = self.light_confirm.lock();
+                        // a resend of the same effect keeps its count; a new effect starts at 0
+                        let tries = c.get(&tg.id).filter(|e| e.2 == key).map(|e| e.1).unwrap_or(0);
+                        c.insert(tg.id.clone(), (false, tries, key.clone()));
+                    }
                     self.applied_light.lock().insert(tg.id.clone(), key);
                     self.clear_error(&format!("light:{}", tg.id));
                 }

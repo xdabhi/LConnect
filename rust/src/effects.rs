@@ -248,11 +248,18 @@ pub fn frame(spec: &Value, t: f64, zones: &[usize]) -> Vec<Rgb> {
             let mut out = Vec::with_capacity(total);
             for (zi, &n) in zones.iter().enumerate() {
                 let color = cols[zi % cols.len()];
+                let nf = n as f64;
                 for i in 0..n {
-                    let d = (phase - i as f64 / n as f64).rem_euclid(1.0);
-                    let mut f = (1.0 - d / tail).max(0.0);
+                    // how far (in LEDs) this LED is behind the head
+                    let back = (phase * nf - i as f64).rem_euclid(nf);
+                    let mut f = (1.0 - back / (tail * nf)).max(0.0);
                     if effect == "meteor" {
                         f *= f;
+                    }
+                    // the LED the head is moving onto fades in, so the head glides
+                    // instead of jumping from LED to LED
+                    if back > nf - 1.0 {
+                        f = f.max(back - (nf - 1.0));
                     }
                     out.push(scale(color, f));
                 }
@@ -620,6 +627,11 @@ mod golden {
         let data: Value = serde_json::from_str(include_str!("../tests/data/effects.json")).unwrap();
         let rgb = |v: &Value| -> Vec<Rgb> { v.as_array().unwrap().iter().map(|p| (p[0].as_u64().unwrap() as u8, p[1].as_u64().unwrap() as u8, p[2].as_u64().unwrap() as u8)).collect() };
         for case in data.as_array().unwrap() {
+            // Spin and meteor glide between LEDs now; the Python ones jump.
+            let spec = case.get("loop").unwrap_or(&case["spec"]);
+            if matches!(spec.s("effect"), Some("spin" | "meteor")) {
+                continue;
+            }
             if let Some(spec) = case.get("loop") {
                 let (frames, interval) = loop_frames(spec, &[24, 24], 90);
                 assert_eq!(frames.len() as u64, case["n"].as_u64().unwrap(), "{spec}");
@@ -631,6 +643,19 @@ mod golden {
             let zones: Vec<usize> = case["zones"].as_array().unwrap().iter().map(|z| z.as_u64().unwrap() as usize).collect();
             let got = frame(&case["spec"], case["t"].as_f64().unwrap(), &zones);
             assert_eq!(got, rgb(&case["frame"]), "{} t={}", case["spec"], case["t"]);
+        }
+    }
+
+    #[test]
+    fn meteor_head_glides() {
+        // No LED may jump from dark to bright between two frames of a slow meteor.
+        let spec = json!({"effect": "meteor", "colors": ["#ff0000"], "speed": 40});
+        let (frames, _) = loop_frames(&spec, &[8], 90);
+        for k in 0..frames.len() {
+            let (a, b) = (&frames[k], &frames[(k + 1) % frames.len()]);
+            for i in 0..8 {
+                assert!((b[i].0 as i32 - a[i].0 as i32).abs() < 80, "frame {k} led {i}: {} -> {}", a[i].0, b[i].0);
+            }
         }
     }
 
