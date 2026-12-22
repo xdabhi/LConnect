@@ -818,11 +818,12 @@ impl Service {
     fn upload_needs_resend(&self, id: &str, dev: &WirelessDevice, sent: [u8; 4], at: Instant) -> bool {
         let mut c = self.light_confirm.lock();
         let entry = c.entry(id.to_string()).or_insert((false, 0, String::new()));
-        // only trust a report made after the upload
-        if dev.mb_sync || dev.last_seen < at + Duration::from_millis(300) {
+        // only trust a report made after the upload; one that still shows motherboard RGB
+        // sync on counts as not taken, so the next try switches sync off again
+        if dev.last_seen < at + Duration::from_millis(300) {
             return false;
         }
-        if dev.effect_index == sent {
+        if dev.effect_index == sent && !dev.mb_sync {
             if !entry.0 {
                 log::debug!("{id} shows the uploaded effect after {} resend(s)", entry.1);
             }

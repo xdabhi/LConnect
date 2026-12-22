@@ -782,14 +782,23 @@ impl WirelessController {
             anyhow::bail!("{} expects {} LEDs per frame, got {}", dev.info().name, leds, frames.first().map(|f| f.len()).unwrap_or(0));
         }
         if dev.mb_sync && dev.info().mb_sync {
-            self.set_mb_sync(dev_id, false)?;
-            let deadline = Instant::now() + Duration::from_secs(3);
-            while Instant::now() < deadline {
-                sleep_ms(300);
-                if let Some(cur) = self.get(dev_id) {
-                    if !cur.mb_sync {
-                        break;
-                    }
+            // While "motherboard RGB sync" is on, the fans copy the board's ARGB signal and
+            // ignore uploads. The off command gets lost now and then, so repeat it (as
+            // L-Connect does) until the device reports sync off.
+            let deadline = Instant::now() + Duration::from_secs(4);
+            let mut sends = 0;
+            loop {
+                if sends < 10 {
+                    self.set_mb_sync(dev_id, false)?;
+                    sends += 1;
+                }
+                sleep_ms(400);
+                if self.get(dev_id).map(|cur| !cur.mb_sync).unwrap_or(false) {
+                    break;
+                }
+                if Instant::now() >= deadline {
+                    log::warn!("{dev_id} still has motherboard RGB sync on after {sends} tries; its fans may ignore LConnect's colours");
+                    break;
                 }
             }
         }

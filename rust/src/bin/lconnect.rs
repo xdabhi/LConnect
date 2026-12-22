@@ -299,6 +299,9 @@ fn cmd_status(json_out: bool) {
         if config::truthy(d.get("pump_rpm")) {
             extra.push(format!("pump {} rpm", txt(&d["pump_rpm"])));
         }
+        if d.b("mb_sync") {
+            extra.push("motherboard RGB sync on (follows the board's ARGB, not LConnect)".to_string());
+        }
         if config::truthy(d.get("coolant_temp")) {
             extra.push(format!("liquid {}°C", txt(&d["coolant_temp"])));
         }
