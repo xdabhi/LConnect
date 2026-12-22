@@ -407,10 +407,10 @@ pub fn loop_frames(spec: &Value, zones: &[usize], max_frames: usize) -> (Vec<Vec
 /// The parts of a CL-style device that can take their own effect, in config order.
 pub const PARTS: &[(&str, &str)] = &[("pump", "Pump ring"), ("hub", "Hub"), ("ring", "Outer ring")];
 
-/// Hub LED (1-based, within one fan) for each step of a walk across the hub. The hub's
-/// LEDs pair up side by side, so the walk sweeps across it in the same direction as
-/// the fans' order, and a wave flows from one hub into the next.
-const CL_HUB_ORDER: [usize; 8] = [2, 3, 1, 4, 8, 5, 7, 6];
+// The hub's 8 LEDs sit in a circle like the ring's, but numbered the other way round
+// (sgtaziz/lian-li-linux places one track as hub LED k and ring LED 7 - k). So hub
+// step i uses LED 7 - i: each hub LED then shows the colour of the ring beside it,
+// and a wave turns with the outer ring and flows on to the next fan with it.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ClLayout {
@@ -441,7 +441,7 @@ impl ClLayout {
         let base = self.base() + fan * 24;
         match part {
             "hub" => {
-                let l = base + CL_HUB_ORDER[i] - 1;
+                let l = base + 7 - i;
                 [l, l]
             }
             _ => [base + 8 + i, base + 16 + i],
