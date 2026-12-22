@@ -165,6 +165,20 @@ enum Cmd {
         #[arg(value_parser = ["path", "show"])]
         action: String,
     },
+    /// try four ways of sending moving frames to the NZXT board's ARGB header
+    /// (quit LConnect first); watch which one moves one strip smoothly
+    NzxtTest {
+        /// header (channel) number, 1-6
+        #[arg(long, default_value_t = 5)]
+        channel: usize,
+        #[arg(long, default_value_t = 96)]
+        leds: usize,
+        #[arg(long, default_value_t = 12)]
+        strips: usize,
+        /// seconds per test
+        #[arg(long, default_value_t = 10)]
+        seconds: u64,
+    },
     /// probe hardware directly (stop the daemon first)
     Diag {
         /// draw a test pattern on each LCD
@@ -920,5 +934,58 @@ fn main() {
             },
         },
         Cmd::Diag { test_pattern, polls } => cmd_diag(test_pattern, polls),
+        Cmd::NzxtTest { channel, leds, strips, seconds } => cmd_nzxt_test(channel, leds, strips, seconds),
     }
+}
+
+fn cmd_nzxt_test(channel: usize, leds: usize, strips: usize, seconds: u64) {
+    use lconnect::devices::nzxt::{self, NzxtRgb};
+    if !(1..=nzxt::CHANNELS).contains(&channel) || leds == 0 || leds > nzxt::MAX_LEDS || strips == 0 || strips > leds {
+        die("channel must be 1-6, leds 1-168, strips 1..=leds");
+    }
+    let ch = channel - 1;
+    let Some(dev) = lconnect::ids::NZXT_BOARD_RGB_IDS.iter().find_map(|(id, _)| lconnect::usbio::find_all(&[*id]).into_iter().next()) else {
+        die("no NZXT board RGB controller found");
+    };
+    let board = NzxtRgb::open(&dev, "NZXT board").unwrap_or_else(|e| die(format!("{e} (quit LConnect from the tray first)")));
+    // one lit strip (white) walking along the cable, 4 strips a second
+    let frame = |k: usize| -> Vec<(u8, u8, u8)> {
+        let lit = k % strips;
+        (0..leds).map(|i| if i * strips / leds == lit { (255, 255, 255) } else { (0, 0, 0) }).collect()
+    };
+    let mut quiet_apply = nzxt::apply_packet(ch, leds);
+    quiet_apply[0x0A] = 0;
+    quiet_apply[0x0C] = 0;
+    let tests: [(&str, &str); 4] = [
+        ("A", "colours + static apply every frame (the old way)"),
+        ("B", "direct frames (the current zip)"),
+        ("C", "one static apply, then colours only"),
+        ("D", "colours + apply with no transition bytes"),
+    ];
+    for (name, what) in tests {
+        println!("Test {name}: {what}  ({seconds} s)");
+        if name == "C" {
+            board.write_raw(&[nzxt::colors_packet(ch, &frame(0)), nzxt::apply_packet(ch, leds)]).unwrap_or_else(|e| die(e));
+        }
+        let start = std::time::Instant::now();
+        let mut k = 0;
+        while start.elapsed() < Duration::from_secs(seconds) {
+            let f = frame(k);
+            let pkts: Vec<[u8; nzxt::PACKET]> = match name {
+                "A" => vec![nzxt::colors_packet(ch, &f), nzxt::apply_packet(ch, leds)],
+                "B" => vec![nzxt::direct_packet(ch, &f)],
+                "C" => vec![nzxt::colors_packet(ch, &f)],
+                _ => vec![nzxt::colors_packet(ch, &f), quiet_apply],
+            };
+            if let Err(e) = board.write_raw(&pkts) {
+                println!("  write failed: {e}");
+            }
+            k += 1;
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        // dark gap between tests
+        let _ = board.write_raw(&[nzxt::colors_packet(ch, &vec![(0, 0, 0); leds]), nzxt::apply_packet(ch, leds)]);
+        std::thread::sleep(Duration::from_secs(2));
+    }
+    println!("Done. Start LConnect again; it puts your own effect back.");
 }

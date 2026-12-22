@@ -126,6 +126,16 @@ impl NzxtRgb {
         Ok(())
     }
 
+    /// Write raw packets (for `lconnect nzxt-test`).
+    pub fn write_raw(&self, packets: &[[u8; PACKET]]) -> UsbResult<()> {
+        let _g = self.usb.lock();
+        for pkt in packets {
+            self.usb.write(pkt, 1000)?;
+            let _ = self.usb.read(PACKET, 20);
+        }
+        Ok(())
+    }
+
     fn send(&self, channel: usize, colors: &[Rgb], live: bool) -> UsbResult<()> {
         let _g = self.usb.lock();
         let packets = if live { vec![direct_packet(channel, colors)] } else { vec![colors_packet(channel, colors), apply_packet(channel, colors.len())] };
