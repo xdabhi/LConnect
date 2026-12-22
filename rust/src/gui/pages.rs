@@ -647,7 +647,16 @@ impl Lighting {
             let own = light.get(&dev_id).is_some();
             let spec = light.get(&dev_id).filter(|v| config::truthy(Some(v))).or(light.get("*").filter(|v| config::truthy(Some(v)))).cloned().unwrap_or(json!({"effect": "static", "colors": ["#ffffff"]}));
             self.follow = !own && dev_id != "*";
+            // After Apply (or any config change) stay on the part being edited, so the
+            // next change doesn't land on the whole fan by mistake.
+            let same_device = self.loaded.as_ref().map(|l| l.0 == dev_id).unwrap_or(false);
+            let part = std::mem::take(&mut self.part);
             self.load_spec(&spec);
+            if same_device && !part.is_empty() && parts.contains(&part) {
+                self.part = part.clone();
+                let shown = self.regions.get(&part).cloned().unwrap_or_else(|| self.whole.clone());
+                self.show_spec(&shown);
+            }
             self.loaded = Some((dev_id.clone(), sh.config_gen));
         }
         if !self.part.is_empty() && !parts.contains(&self.part) {
