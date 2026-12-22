@@ -733,9 +733,18 @@ impl WirelessController {
     }
 
     /// Set per-slot duty 0-255 (slot 3 is the pump on AIOs). Resend at least every second.
+    /// True for a second after an RGB upload, while the device unpacks it; other
+    /// frames sent to it then can make it drop the new effect.
+    fn settling(&self, dev_id: &str) -> bool {
+        self.state.lock().uploaded_effects.get(dev_id).map(|(_, at)| at.elapsed() < Duration::from_millis(1200)).unwrap_or(false)
+    }
+
     pub fn set_fan_pwm(&self, dev_id: &str, pwm: &[i64]) -> anyhow::Result<[u8; 4]> {
         let dev = self.require(dev_id).map_err(anyhow::Error::msg)?;
         let values = apply_pwm_constraints(&dev, pwm);
+        if self.settling(dev_id) {
+            return Ok(values); // the next cooling pass sends it
+        }
         let mut rf = self.header(&dev, RF_PWM);
         rf[16] = self.slot_index(&dev);
         rf[17..21].copy_from_slice(&values);
@@ -745,6 +754,9 @@ impl WirelessController {
 
     pub fn set_aio_params(&self, dev_id: &str, params: &[u8; AIO_PARAM_LEN]) -> anyhow::Result<()> {
         let dev = self.require(dev_id).map_err(anyhow::Error::msg)?;
+        if self.settling(dev_id) {
+            return Ok(());
+        }
         let mut rf = self.header(&dev, RF_AIO_PARAMS);
         rf[16] = self.slot_index(&dev);
         rf[18..18 + AIO_PARAM_LEN].copy_from_slice(params);
@@ -782,6 +794,9 @@ impl WirelessController {
             }
         }
         let packets = rgb_upload_packets(&dev.mac, &self.master_mac(), frames, interval_ms).map_err(anyhow::Error::msg)?;
+        // Keep the whole upload together: a fan-speed frame from the cooling loop
+        // landing between its packets can make the device drop the upload.
+        let _whole = self.tx.lock();
         for (index, pkt) in packets.iter().enumerate() {
             let repeats = if index == 0 { 4 } else { 1 };
             for r in 0..repeats {
