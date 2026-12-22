@@ -483,6 +483,28 @@ pub fn zoned_frame(spec: &Value, t: f64, zones: &[usize]) -> Vec<Rgb> {
     out
 }
 
+/// Like `zoned_frame`, but a zone with `rows[i]` strips (an ARGB cable sleeve) is drawn as
+/// that many lights, each copied over its strip's LEDs, so effects move strip by strip
+/// along the cable instead of LED by LED through the wiring.
+pub fn zoned_frame_rows(spec: &Value, t: f64, zones: &[usize], rows: &[usize]) -> Vec<Rgb> {
+    let rows_of = |i: usize, n: usize| rows.get(i).copied().filter(|&r| r > 0 && r < n);
+    if !zones.iter().enumerate().any(|(i, &n)| rows_of(i, n).is_some()) {
+        return zoned_frame(spec, t, zones);
+    }
+    let small: Vec<usize> = zones.iter().enumerate().map(|(i, &n)| rows_of(i, n).unwrap_or(n)).collect();
+    let colors = zoned_frame(spec, t, &small);
+    let mut out = Vec::with_capacity(zones.iter().sum());
+    let mut start = 0;
+    for (i, &n) in zones.iter().enumerate() {
+        let m = small[i];
+        for j in 0..n {
+            out.push(colors.get(start + j * m / n).copied().unwrap_or((0, 0, 0)));
+        }
+        start += m;
+    }
+    out
+}
+
 /// Length of one seamless loop of `spec`, or None when it doesn't move.
 pub fn loop_period(spec: &Value) -> Option<f64> {
     let effect = spec.s("effect").unwrap_or("static");
@@ -644,6 +666,17 @@ mod golden {
             let got = frame(&case["spec"], case["t"].as_f64().unwrap(), &zones);
             assert_eq!(got, rgb(&case["frame"]), "{} t={}", case["spec"], case["t"]);
         }
+    }
+
+    #[test]
+    fn strips_move_together() {
+        let spec = json!({"effect": "meteor", "colors": ["#ff0000"], "speed": 40});
+        let out = zoned_frame_rows(&spec, 0.7, &[0, 96, 0], &[0, 12, 0]);
+        assert_eq!(out.len(), 96);
+        for strip in 0..12 {
+            assert!(out[strip * 8..strip * 8 + 8].iter().all(|&c| c == out[strip * 8]));
+        }
+        assert_eq!(zoned_frame_rows(&spec, 0.7, &[96], &[0]), zoned_frame(&spec, 0.7, &[96]));
     }
 
     #[test]

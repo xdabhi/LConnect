@@ -41,6 +41,8 @@ struct Target {
     zones: Vec<usize>,
     spec: Value,
     cl: Option<effects::ClLayout>,
+    /// Strips per zone (0 = light LED by LED): effects then move strip by strip.
+    rows: Vec<usize>,
 }
 
 pub struct Service {
@@ -686,17 +688,17 @@ impl Service {
         if let Some(w) = self.wireless.lock().clone() {
             for d in w.snapshot() {
                 if d.led_count() > 0 {
-                    out.push(Target { kind: "wireless", id: d.id(), zones: d.zone_led_counts(), spec: spec_of(&d.id()), cl: d.cl_layout() });
+                    out.push(Target { kind: "wireless", id: d.id(), zones: d.zone_led_counts(), spec: spec_of(&d.id()), cl: d.cl_layout(), rows: vec![] });
                 }
             }
         }
         for (key, p) in self.panels.lock().iter() {
             if p.is_aio() && !p.wireless_mode.load(Ordering::SeqCst) {
-                out.push(Target { kind: "h2ring", id: key.clone(), zones: vec![24], spec: spec_of(key), cl: None });
+                out.push(Target { kind: "h2ring", id: key.clone(), zones: vec![24], spec: spec_of(key), cl: None, rows: vec![] });
             }
         }
         for (key, r) in self.rings.lock().iter() {
-            out.push(Target { kind: "ledring", id: key.clone(), zones: vec![r.led_count], spec: spec_of(key), cl: None });
+            out.push(Target { kind: "ledring", id: key.clone(), zones: vec![r.led_count], spec: spec_of(key), cl: None, rows: vec![] });
         }
         let sizes = cfg.get("zone_sizes").cloned().unwrap_or(Value::Null);
         for (key, b) in self.boards.lock().iter() {
@@ -705,7 +707,10 @@ impl Service {
                 .map(|i| sizes.get(key).and_then(|z| z.get(i.to_string())).and_then(config::num).map(|n| n.max(0.0) as usize).unwrap_or(0))
                 .collect();
             b.set_zones(&want);
-            out.push(Target { kind: "nzxt", id: key.clone(), zones: b.zones(), spec: spec_of(key), cl: None });
+            let rows: Vec<usize> = (0..nzxt::CHANNELS)
+                .map(|i| cfg.get("zone_rows").and_then(|z| z.get(key)).and_then(|z| z.get(i.to_string())).and_then(config::num).map(|n| n.max(0.0) as usize).unwrap_or(0))
+                .collect();
+            out.push(Target { kind: "nzxt", id: key.clone(), zones: b.zones(), spec: spec_of(key), cl: None, rows });
         }
         let o = cfg.get("openrgb").cloned().unwrap_or(Value::Null);
         if config::truthy(o.get("enabled").or(Some(&json!(true)))) {
@@ -720,7 +725,7 @@ impl Service {
                 let own = light.get(&id).filter(|v| config::truthy(Some(v)));
                 let spec = own.or_else(|| if follow { light.get("*").filter(|v| config::truthy(Some(v))) } else { None });
                 let zones = d.get("zones").and_then(|z| z.as_array()).map(|a| a.iter().filter_map(|n| n.as_u64()).map(|n| n as usize).collect()).unwrap_or_default();
-                out.push(Target { kind: "openrgb", id, zones, spec: spec.cloned().unwrap_or(Value::Null), cl: None });
+                out.push(Target { kind: "openrgb", id, zones, spec: spec.cloned().unwrap_or(Value::Null), cl: None, rows: vec![] });
             }
         }
         out.retain(|t| config::truthy(Some(&t.spec)) && t.spec.s("effect") != Some("none"));
@@ -776,13 +781,13 @@ impl Service {
                 if !effects::spec_animated(&tg.spec) && !force {
                     continue;
                 }
-                let colors = if tg.kind == "ledring" { effects::frame(&tg.spec, t, &tg.zones) } else { effects::zoned_frame(&tg.spec, t, &tg.zones) };
+                let colors = if tg.kind == "ledring" { effects::frame(&tg.spec, t, &tg.zones) } else { effects::zoned_frame_rows(&tg.spec, t, &tg.zones, &tg.rows) };
                 if tg.kind == "openrgb" {
                     self.bridge().show(&tg.id, &colors);
                 } else if tg.kind == "nzxt" {
                     let board = self.boards.lock().get(&tg.id).cloned();
                     if let Some(b) = board {
-                        if let Err(e) = b.show(&colors, force) {
+                        if let Err(e) = b.show(&colors, force, effects::spec_animated(&tg.spec)) {
                             self.set_error(&tg.id, e.to_string());
                             b.close();
                             self.boards.lock().remove(&tg.id);

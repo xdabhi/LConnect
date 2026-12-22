@@ -518,6 +518,8 @@ pub struct Lighting {
     /// LED count typed for the OpenRGB zone being edited (resizable zones only).
     zone_leds: i64,
     zone_leds_for: Option<(String, String, u64)>,
+    /// Strips on the header being edited (an ARGB cable sleeve); 0 = LED by LED.
+    zone_rows: i64,
 }
 
 impl Lighting {
@@ -582,6 +584,8 @@ impl Lighting {
         let mut targets: Vec<(String, Vec<usize>, Vec<String>, bool)> = vec![("*".into(), vec![24, 24, 24], vec![], false)];
         // OpenRGB zones per target: (name, leds, min, max, resizable)
         let mut zone_infos: Vec<Vec<(String, u64, u64, u64, bool)>> = vec![vec![]];
+        // Devices whose headers can be laid out in strips (LConnect's own NZXT driver).
+        let mut strip_ok = vec![false];
         let mut labels = vec!["All devices (global)".to_string()];
         for d in sh.devices() {
             let zones: Vec<usize> = d.get("zones").and_then(|z| z.as_array()).map(|a| a.iter().filter_map(|n| n.as_u64()).map(|n| n as usize).collect()).unwrap_or_default();
@@ -603,6 +607,7 @@ impl Lighting {
             let old_service = sent.is_none() && !parts.is_empty();
             labels.push(format!("{}  ·  {kind}", d.s_or("display", "?")));
             targets.push((d.s_or("id", "").to_string(), zones, parts, old_service));
+            strip_ok.push(ty == "nzxt");
             zone_infos.push(
                 d.get("zone_info")
                     .and_then(|z| z.as_array())
@@ -629,6 +634,7 @@ impl Lighting {
         self.row = self.row.min(targets.len() - 1);
         let (dev_id, zones, parts, old_service) = targets[self.row].clone();
         let zinfo = zone_infos[self.row].clone();
+        let can_strip = strip_ok[self.row];
         let is_zones = parts.iter().any(|p| p.starts_with("zone:"));
         let part_label = |key: &str| -> String {
             if let Some(i) = key.strip_prefix("zone:").and_then(|i| i.parse::<usize>().ok()) {
@@ -732,11 +738,18 @@ impl Lighting {
                         let key = (dev_id.clone(), self.part.clone(), sh.config_gen);
                         if self.zone_leds_for.as_ref() != Some(&key) {
                             self.zone_leds = set.unwrap_or(leds) as i64;
+                            self.zone_rows = sh.cfg.get("zone_rows").and_then(|z| z.get(&dev_id)).and_then(|z| z.get(zi.to_string())).and_then(|v| v.as_u64()).unwrap_or(0) as i64;
                             self.zone_leds_for = Some(key);
                         }
                         w::form_row(ui, t, "LEDs", |ui| {
                             ui.add(egui::DragValue::new(&mut self.zone_leds).range(min as i64..=max as i64));
                         });
+                        if can_strip {
+                            w::form_row(ui, t, "Strips", |ui| {
+                                ui.add(egui::DragValue::new(&mut self.zone_rows).range(0..=self.zone_leds.max(0)));
+                                ui.label(egui::RichText::new(if self.zone_rows > 0 { "effects move strip by strip" } else { "0 = LED by LED" }).small().color(t.muted));
+                            });
+                        }
                         if leds == 0 && set.is_none() {
                             w::form_row(ui, t, "", |ui| {
                                 ui.set_max_width(420.0);
@@ -798,6 +811,10 @@ impl Lighting {
                         if let Some((zi, (_, _, _, _, true))) = zone_sel.clone() {
                             let sizes = config::child(config::child(&mut sh.cfg, "zone_sizes"), &dev_id);
                             sizes.as_object_mut().unwrap().insert(zi.to_string(), json!(self.zone_leds.max(0)));
+                            if can_strip {
+                                let rows = config::child(config::child(&mut sh.cfg, "zone_rows"), &dev_id);
+                                rows.as_object_mut().unwrap().insert(zi.to_string(), json!(self.zone_rows.clamp(0, self.zone_leds.max(0))));
+                            }
                         }
                         let spec = self.spec();
                         let light = config::child(&mut sh.cfg, "lighting");

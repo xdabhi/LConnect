@@ -9,6 +9,10 @@
 //! - colours: `26 04 <channel mask> 00` + GRB bytes, one triple per LED
 //! - show them: `26 06 <channel mask> 00 01 00 00 <led count> 00 00 80 00 32 00 00 01`
 //!
+//! - live frames: `26 14 <mask> <mask>` + GRB bytes (OpenRGB's "direct" packet for
+//!   the 2024 Plus protocol). Moving effects use this: re-sending the static pair
+//!   above every frame makes the chip replay its own fill-in and fade each time.
+//!
 //! The chip answers each with `ff 01 ...` carrying the command in bytes 14-15.
 //! It can't tell how many LEDs a plain ARGB strip has, so the count is set by
 //! the user (NZXT CAM sent 96 for Alpha's 12-strip sleeve). Brightness is done
@@ -36,6 +40,14 @@ pub fn colors_packet(channel: usize, colors: &[Rgb]) -> [u8; PACKET] {
     for (i, &(r, g, b)) in colors.iter().take(MAX_LEDS).enumerate() {
         p[4 + 3 * i..7 + 3 * i].copy_from_slice(&[g, r, b]);
     }
+    p
+}
+
+/// One frame of a moving effect, shown at once with no transition.
+pub fn direct_packet(channel: usize, colors: &[Rgb]) -> [u8; PACKET] {
+    let mut p = colors_packet(channel, colors);
+    p[1] = 0x14;
+    p[3] = 1 << channel;
     p
 }
 
@@ -91,7 +103,8 @@ impl NzxtRgb {
 
     /// Colours for every channel back to back, as `zones()` lays them out.
     /// `force` sends even when a channel's colours haven't changed.
-    pub fn show(&self, colors: &[Rgb], force: bool) -> UsbResult<()> {
+    /// `live` sends them as frames of a moving effect (no fade between frames).
+    pub fn show(&self, colors: &[Rgb], force: bool, live: bool) -> UsbResult<()> {
         let counts = self.zones();
         let mut start = 0;
         for (ch, &n) in counts.iter().enumerate() {
@@ -104,21 +117,22 @@ impl NzxtRgb {
             if !force && self.last.lock()[ch].as_ref() == Some(&c) {
                 continue;
             }
-            if self.send(ch, &c).is_err() {
+            if self.send(ch, &c, live).is_err() {
                 self.usb.reopen()?;
-                self.send(ch, &c)?;
+                self.send(ch, &c, live)?;
             }
             self.last.lock()[ch] = Some(c);
         }
         Ok(())
     }
 
-    fn send(&self, channel: usize, colors: &[Rgb]) -> UsbResult<()> {
+    fn send(&self, channel: usize, colors: &[Rgb], live: bool) -> UsbResult<()> {
         let _g = self.usb.lock();
-        for pkt in [colors_packet(channel, colors), apply_packet(channel, colors.len())] {
+        let packets = if live { vec![direct_packet(channel, colors)] } else { vec![colors_packet(channel, colors), apply_packet(channel, colors.len())] };
+        for pkt in packets {
             self.usb.write(&pkt, 1000)?;
             // take the chip's acknowledgement off the endpoint
-            let _ = self.usb.read(PACKET, 50);
+            let _ = self.usb.read(PACKET, if live { 10 } else { 50 });
         }
         Ok(())
     }
