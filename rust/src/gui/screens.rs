@@ -691,6 +691,45 @@ impl LayoutEditor {
                 }
             });
         }
+        if sensor && m.show_label {
+            w::form_row(ui, t, "Label text", |ui| {
+                let mut pct = (m.label_scale * 100.0).round() as i64;
+                if ui.add(egui::DragValue::new(&mut pct).range(20..=400).suffix(" %")).on_hover_text("Label size, against the style's own").changed() {
+                    self.set(spec, "label_scale", json!(pct as f64 / 100.0));
+                }
+                let style_bold = match kind.as_str() {
+                    "gauge" => true,
+                    "value" => m.style == "inline",
+                    _ => m.bold,
+                };
+                let mut b = m.label_bold.unwrap_or(style_bold);
+                if ui.checkbox(&mut b, "Bold").changed() {
+                    self.set(spec, "label_bold", json!(b));
+                }
+                let mut it = m.label_italic.unwrap_or(m.italic);
+                if ui.checkbox(&mut it, "Italic").changed() {
+                    self.set(spec, "label_italic", json!(it));
+                }
+                let mut items: Vec<(String, String)> = vec![("".into(), "Same font".into())];
+                items.extend(crate::draw::FONT_FAMILIES.iter().map(|(k, n)| (if k.is_empty() { "sans".to_string() } else { k.to_string() }, n.to_string())));
+                let mut f = m.label_font.clone();
+                if !items.iter().any(|(k, _)| *k == f) {
+                    items.push((f.clone(), f.clone()));
+                }
+                if w::combo(ui, "mod_label_font", &mut f, &items, 160.0) {
+                    self.set(spec, "label_font", json!(f));
+                }
+            });
+        }
+        // only these draw the unit apart from the value
+        if m.show_unit && (kind == "gauge" || (kind == "value" && m.style == "inline")) {
+            w::form_row(ui, t, "Unit size", |ui| {
+                let mut pct = (m.unit_scale * 100.0).round() as i64;
+                if ui.add(egui::DragValue::new(&mut pct).range(20..=400).suffix(" %")).changed() {
+                    self.set(spec, "unit_scale", json!(pct as f64 / 100.0));
+                }
+            });
+        }
         if texty {
             w::form_row(ui, t, "Font", |ui| {
                 let mut items: Vec<(String, String)> = vec![("".into(), "Same as the layout".into())];
@@ -735,6 +774,7 @@ impl LayoutEditor {
                 ("uppercase", "Capitals", m.uppercase, sensor),
                 ("bold", "Bold", m.bold, texty),
                 ("italic", "Italic", m.italic, texty),
+                ("round_ends", "Round ends", m.round_ends, kind == "gauge"),
             ] {
                 let mut v = val;
                 if ui.add_enabled(on, egui::Checkbox::new(&mut v, label)).changed() {

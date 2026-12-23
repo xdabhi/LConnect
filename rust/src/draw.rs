@@ -352,7 +352,9 @@ pub fn text(pm: &mut Pixmap, x: f32, y: f32, s: &str, font: &Font, fill: Rgb, an
 
 /// PIL's arc(box, start, end, width): the band of `width` pixels inside the
 /// circle that fills the box, from `start` to `end` degrees (clockwise from 3 o'clock).
-pub fn arc(pm: &mut Pixmap, x0: f32, y0: f32, d: f32, start: f32, end: f32, width: f32, color: Rgb) {
+/// `round`: pill-shaped ends instead of square ones.
+#[allow(clippy::too_many_arguments)]
+pub fn arc(pm: &mut Pixmap, x0: f32, y0: f32, d: f32, start: f32, end: f32, width: f32, color: Rgb, round: bool) {
     if end <= start || width <= 0.0 {
         return;
     }
@@ -370,7 +372,7 @@ pub fn arc(pm: &mut Pixmap, x0: f32, y0: f32, d: f32, start: f32, end: f32, widt
         }
     }
     if let Some(path) = pb.finish() {
-        let st = Stroke { width, line_cap: LineCap::Butt, ..Default::default() };
+        let st = Stroke { width, line_cap: if round { LineCap::Round } else { LineCap::Butt }, ..Default::default() };
         pm.stroke_path(&path, &paint(color), &st, Transform::identity(), None);
     }
 }

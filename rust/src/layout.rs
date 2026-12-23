@@ -48,6 +48,7 @@ pub fn module_defaults() -> Value {
         "bold": true, "italic": false, "font": "", "ring": null, "label_size": null, "width": 0.42,
         "format": "%H:%M", "text": "", "shadow": false, "shadow_color": "#000000",
         "warn_above": null, "warn_color": "#ff5050",
+        "label_scale": 1.0, "unit_scale": 1.0, "round_ends": true, "label_bold": null, "label_italic": null, "label_font": "",
     })
 }
 
@@ -83,6 +84,17 @@ pub struct Module {
     pub warn_above: Option<f64>,
     pub warn_color: Value,
     pub family: String,
+    /// Label and unit text size, as a multiple of each style's own size.
+    pub label_scale: f64,
+    pub unit_scale: f64,
+    /// None: the style's own choice.
+    pub label_bold: Option<bool>,
+    pub label_italic: Option<bool>,
+    /// Font family for the label ("" = the module's).
+    pub label_font: String,
+    pub label_family: String,
+    /// Gauge rings with pill-shaped ends.
+    pub round_ends: bool,
 }
 
 fn fnum(v: Option<&Value>, default: f64, lo: f64, hi: f64) -> f64 {
@@ -173,6 +185,19 @@ pub fn normalize_module(m: &Value) -> Module {
         },
         warn_color: g("warn_color").cloned().unwrap_or(Value::Null),
         family: String::new(),
+        label_scale: fnum(g("label_scale"), 1.0, 0.2, 4.0),
+        unit_scale: fnum(g("unit_scale"), 1.0, 0.2, 4.0),
+        label_bold: match g("label_bold") {
+            None | Some(Value::Null) => None,
+            v => Some(truthy(v)),
+        },
+        label_italic: match g("label_italic") {
+            None | Some(Value::Null) => None,
+            v => Some(truthy(v)),
+        },
+        label_font: s(g("label_font")),
+        label_family: String::new(),
+        round_ends: truthy(g("round_ends")),
         kind,
     }
 }
@@ -289,6 +314,17 @@ fn font(size: f64, bold: bool, m: &Module) -> Font {
     Font::new(size.max(6.0).floor() as f32, bold, m.italic, &m.family)
 }
 
+/// The label's font: its own size, weight, slant and family where set.
+fn label_font(size: f64, style_bold: bool, m: &Module) -> Font {
+    let fam = if m.label_family.is_empty() { &m.family } else { &m.label_family };
+    Font::new((size * m.label_scale).max(6.0).floor() as f32, m.label_bold.unwrap_or(style_bold), m.label_italic.unwrap_or(m.italic), fam)
+}
+
+/// The unit's font, sized by `unit_scale`.
+fn unit_font(size: f64, bold: bool, m: &Module) -> Font {
+    font(size * m.unit_scale, bold, m)
+}
+
 fn text_op<'a>(x: f64, y: f64, text: String, fnt: Font, fill: Rgb, anchor: &'static str, m: &Module) -> Op<'a> {
     let stroke = if m.shadow { ((fnt.size as f64 * 0.045).round()).max(1.0) as f32 } else { 0.0 };
     let shadow = color(&m.shadow_color, (0, 0, 0));
@@ -349,11 +385,11 @@ fn draw_gauge<'a>(m: &'a Module, ctx: &'a Ctx<'a>) -> Drawn<'a> {
         let tr = track(m, ctx, accent, ox, oy, ox + d, oy + d);
         let (x, y, dd, w) = (ox as f32, oy as f32, d as f32, width as f32);
         if m.shadow {
-            draw::arc(pm, x, y, dd, 135.0, 405.0, w + 4.0, color(&m.shadow_color, (0, 0, 0)));
+            draw::arc(pm, x, y, dd, 135.0, 405.0, w + 4.0, color(&m.shadow_color, (0, 0, 0)), m.round_ends);
         }
-        draw::arc(pm, x, y, dd, 135.0, 405.0, w, tr);
+        draw::arc(pm, x, y, dd, 135.0, 405.0, w, tr, m.round_ends);
         if frac > 0.0 {
-            draw::arc(pm, x, y, dd, 135.0, 135.0 + 270.0 * frac as f32, w, accent);
+            draw::arc(pm, x, y, dd, 135.0, 135.0 + 270.0 * frac as f32, w, accent, m.round_ends);
         }
     }));
     let c = d / 2.0;
@@ -361,11 +397,11 @@ fn draw_gauge<'a>(m: &'a Module, ctx: &'a Ctx<'a>) -> Drawn<'a> {
     ops.push(text_op(c, c + oy * d, val, font(fs * d, m.bold, m), col, "mm", m));
     if m.show_unit && !unit.is_empty() {
         let (oy, fs) = geo[1];
-        ops.push(text_op(c, c + oy * d, unit, font(fs * d, false, m), unit_col, "mm", m));
+        ops.push(text_op(c, c + oy * d, unit, unit_font(fs * d, false, m), unit_col, "mm", m));
     }
     if m.show_label {
         let (oy, fs) = geo[2];
-        ops.push(text_op(c, c + oy * d, label_text(m, &label), font(fs * d, true, m), label_col, "mm", m));
+        ops.push(text_op(c, c + oy * d, label_text(m, &label), label_font(fs * d, true, m), label_col, "mm", m));
     }
     (d, d, ops)
 }
@@ -381,8 +417,8 @@ fn draw_value<'a>(m: &'a Module, ctx: &'a Ctx<'a>) -> Drawn<'a> {
     let nf = font(fs, m.bold, m);
     let mut ops: Vec<Op> = Vec::new();
     if m.style == "inline" {
-        let lf = font(fs * m.label_size.unwrap_or(0.45), true, m);
-        let uf = font(fs * 0.32, m.bold, m);
+        let lf = label_font(fs * m.label_size.unwrap_or(0.45), true, m);
+        let uf = unit_font(fs * 0.32, m.bold, m);
         let gap = fs * 0.18;
         let lw = if m.show_label { lf.length(&label) as f64 } else { 0.0 };
         let nw = nf.length(&val) as f64;
@@ -411,8 +447,8 @@ fn draw_value<'a>(m: &'a Module, ctx: &'a Ctx<'a>) -> Drawn<'a> {
     } else {
         val
     };
-    let lfs = fs * m.label_size.unwrap_or(0.636);
-    let lf = font(lfs, false, m);
+    let lfs = fs * m.label_size.unwrap_or(0.636) * m.label_scale;
+    let lf = label_font(fs * m.label_size.unwrap_or(0.636), false, m);
     let nw = nf.length(&num) as f64;
     let lw = if m.show_label { lf.length(&label) as f64 } else { 0.0 };
     let w = nw.max(lw);
@@ -446,6 +482,7 @@ fn draw_bar<'a>(m: &'a Module, ctx: &'a Ctx<'a>) -> Drawn<'a> {
     let (label, val, unit) = metric_text(&m.metric, v);
     let label = label_text(m, &label);
     let lf = font(fs, m.bold, m);
+    let llf = label_font(fs, m.bold, m);
     let bw = (m.width * ctx.w).round().max(8.0);
     let thick = (fs * 0.7).round().max(2.0);
     let gap = (fs * 0.4).round().max(1.0);
@@ -455,7 +492,7 @@ fn draw_bar<'a>(m: &'a Module, ctx: &'a Ctx<'a>) -> Drawn<'a> {
     let label_col = color(&m.label_color, hex("#aab4c3"));
     let mut ops: Vec<Op> = Vec::new();
     if m.show_label {
-        ops.push(text_op(0.0, 0.0, label, lf.clone(), label_col, "la", m));
+        ops.push(text_op(0.0, 0.0, label, llf, label_col, "la", m));
     }
     let num = if m.show_unit && !unit.is_empty() { format!("{val} {unit}") } else { val };
     ops.push(text_op(bw, 0.0, num, lf, col, "ra", m));
@@ -730,6 +767,7 @@ pub fn render_overlay(size: (u32, u32), spec: &Value, values: &Values, now: Opti
     let mut mods = modules_for(size, spec);
     for m in mods.iter_mut() {
         m.family = if m.font.is_empty() { ctx.font.clone() } else { m.font.clone() };
+        m.label_family = m.label_font.clone();
     }
     for m in &mods {
         let (bw, bh, ops) = match m.kind.as_str() {
