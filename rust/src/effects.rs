@@ -108,6 +108,20 @@ pub fn palette(spec: &Value) -> Vec<Rgb> {
     }
 }
 
+/// Walk through a palette like L-Connect does: each colour stays solid for most
+/// of its stretch and blends into the next only near the edge, x in [0,1).
+fn pick_sharp(cols: &[Rgb], x: f64) -> Rgb {
+    let n = cols.len();
+    if n == 1 {
+        return cols[0];
+    }
+    const HOLD: f64 = 0.6;
+    let pos = x.rem_euclid(1.0) * n as f64;
+    let i = pos as usize;
+    let f = ((pos - i as f64 - HOLD) / (1.0 - HOLD)).clamp(0.0, 1.0);
+    mix(cols[i % n], cols[(i + 1) % n], f * f * (3.0 - 2.0 * f))
+}
+
 /// Smoothly walk through a palette, x in [0,1).
 fn pick(cols: &[Rgb], x: f64) -> Rgb {
     let n = cols.len();
@@ -248,10 +262,11 @@ pub fn frame(spec: &Value, t: f64, zones: &[usize]) -> Vec<Rgb> {
             if c.len() == 1 {
                 c.push((0, 0, 0));
             }
-            (0..total).map(|i| pick(&c, phase + i as f64 / totf)).collect()
+            (0..total).map(|i| pick_sharp(&c, phase + i as f64 / totf)).collect()
         }
         "spin" | "meteor" => {
-            let tail = if effect == "spin" { 0.35 } else { 0.6 };
+            // short tails, as in L-Connect, so the ring isn't a dim smear
+            let tail = if effect == "spin" { 0.2 } else { 0.3 };
             let mut out = Vec::with_capacity(total);
             for (zi, &n) in zones.iter().enumerate() {
                 let color = cols[zi % cols.len()];
@@ -658,9 +673,10 @@ mod golden {
         let data: Value = serde_json::from_str(include_str!("../tests/data/effects.json")).unwrap();
         let rgb = |v: &Value| -> Vec<Rgb> { v.as_array().unwrap().iter().map(|p| (p[0].as_u64().unwrap() as u8, p[1].as_u64().unwrap() as u8, p[2].as_u64().unwrap() as u8)).collect() };
         for case in data.as_array().unwrap() {
-            // Spin and meteor glide between LEDs now; the Python ones jump.
+            // Spin and meteor glide between LEDs now; the Python ones jump.  The
+            // tails and the wave are sharper too, to look like L-Connect's.
             let spec = case.get("loop").unwrap_or(&case["spec"]);
-            if matches!(spec.s("effect"), Some("spin" | "meteor")) {
+            if matches!(spec.s("effect"), Some("spin" | "meteor" | "wave")) {
                 continue;
             }
             if let Some(spec) = case.get("loop") {
@@ -686,6 +702,15 @@ mod golden {
             assert!(out[strip * 8..strip * 8 + 8].iter().all(|&c| c == out[strip * 8]));
         }
         assert_eq!(zoned_frame_rows(&spec, 0.7, &[96], &[0]), zoned_frame(&spec, 0.7, &[96]));
+    }
+
+    #[test]
+    fn wave_keeps_the_picked_colours() {
+        // most LEDs show one of the two colours, not a mix of them
+        let spec = json!({"effect": "wave", "colors": ["#8a5cff", "#ff2030"], "speed": 50, "brightness": 100});
+        let out = frame(&spec, 0.3, &[48]);
+        let pure = out.iter().filter(|&&c| c == (0x8a, 0x5c, 0xff) || c == (0xff, 0x20, 0x30)).count();
+        assert!(pure * 2 > out.len(), "{pure} of {}", out.len());
     }
 
     #[test]

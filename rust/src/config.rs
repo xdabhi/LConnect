@@ -26,7 +26,7 @@ pub fn default_config() -> Value {
         "openrgb": {"enabled": true, "host": "127.0.0.1", "port": 6742, "devices": null},
         "curves": default_curves(),
         "cooling": {},
-        "lighting": {"*": {"effect": "rainbow_wave", "colors": ["#ff0000"], "speed": 40, "brightness": 80}},
+        "lighting": {"*": {"effect": "rainbow_wave", "colors": ["#ff0000"], "speed": 40, "brightness": 100}},
         "screens": {},
         "sensors": {"cpu_temp": "auto", "gpu_temp": "auto"},
         "names": {},

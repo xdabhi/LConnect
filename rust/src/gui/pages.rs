@@ -731,6 +731,12 @@ impl Lighting {
                         // Editing a part's controls gives it its own effect, so the box is only
                         // needed to go back to the whole-fan effect.
                     }
+                    // CL fans run L-Connect 3's effects: show a saved LConnect effect as
+                    // the L-Connect one it runs as
+                    let lc_part = layout.is_some() && self.part != "pump";
+                    if lc_part && !matches!(self.effect.as_str(), "off" | "none") && !crate::lcfx::is_lc(&self.effect) {
+                        self.effect = crate::lcfx::equivalent(&self.effect).to_string();
+                    }
                     let before = self.fields();
                     // A motherboard ARGB header: OpenRGB can't tell how many LEDs are on it.
                     if let Some((zi, (_, leds, min, max, true))) = zone_sel.clone() {
@@ -765,11 +771,14 @@ impl Lighting {
                         }
                     }
                     ui.scope(|ui| {
-                        let mut effects: Vec<(String, String)> = w::pairs(effects::EFFECTS);
-                        // L-Connect 3's own hub and ring effects, for CL fans and HydroShift fans
-                        if layout.is_some() && self.part != "pump" {
-                            effects.extend(crate::lcfx::MODES.iter().map(|m| (m.0.to_string(), format!("L-Connect: {}", m.1))));
-                        }
+                        // CL fans and HydroShift fans get L-Connect 3's own list, as in L-Connect
+                        let mut effects: Vec<(String, String)> = if lc_part {
+                            let mut v: Vec<(String, String)> = crate::lcfx::MODES.iter().map(|m| (m.0.to_string(), m.1.to_string())).collect();
+                            v.push(("off".into(), "Off".into()));
+                            v
+                        } else {
+                            w::pairs(effects::EFFECTS)
+                        };
                         if !self.part.starts_with("zone:") {
                             effects.push(("none".into(), "Don't control".into()));
                         }
@@ -780,19 +789,37 @@ impl Lighting {
                             for c in self.colors.iter_mut() {
                                 w::color_button(ui, c);
                             }
-                            if ui.add_enabled(self.colors.len() < 6, egui::Button::new("+").min_size(egui::vec2(32.0, 26.0))).clicked() {
+                            let max_colors = if lc_part { 4 } else { 6 };
+                            self.colors.truncate(max_colors);
+                            if ui.add_enabled(self.colors.len() < max_colors, egui::Button::new("+").min_size(egui::vec2(32.0, 26.0))).clicked() {
                                 self.colors.push("#ffffff".into());
                             }
                             if ui.add_enabled(self.colors.len() > 1, egui::Button::new("−").min_size(egui::vec2(32.0, 26.0))).clicked() {
                                 self.colors.pop();
                             }
                         });
-                        w::form_row(ui, t, "Speed", |ui| {
-                            w::slider(ui, &mut self.speed, 1, 100, "");
-                        });
-                        w::form_row(ui, t, "Brightness", |ui| {
-                            w::slider(ui, &mut self.brightness, 0, 100, "%");
-                        });
+                        if lc_part {
+                            // L-Connect's five speed and brightness steps
+                            w::form_row(ui, t, "Speed", |ui| {
+                                let mut lvl = (((self.speed.clamp(1, 100) - 1) as f64 / 99.0) * 4.0).round() as i64;
+                                if ui.add(egui::Slider::new(&mut lvl, 0..=4).custom_formatter(|v, _| format!("{}", v as i64 + 1))).changed() {
+                                    self.speed = [1, 25, 50, 75, 100][lvl as usize];
+                                }
+                            });
+                            w::form_row(ui, t, "Brightness", |ui| {
+                                let mut lvl = (self.brightness.clamp(0, 100) as f64 / 25.0).round() as i64;
+                                if ui.add(egui::Slider::new(&mut lvl, 0..=4).custom_formatter(|v, _| format!("{}%", v as i64 * 25))).changed() {
+                                    self.brightness = lvl * 25;
+                                }
+                            });
+                        } else {
+                            w::form_row(ui, t, "Speed", |ui| {
+                                w::slider(ui, &mut self.speed, 1, 100, "");
+                            });
+                            w::form_row(ui, t, "Brightness", |ui| {
+                                w::slider(ui, &mut self.brightness, 0, 100, "%");
+                            });
+                        }
                         w::form_row(ui, t, "Direction", |ui| {
                             w::combo(ui, "light_dir", &mut self.direction, &w::pairs(&[("cw", "Clockwise"), ("ccw", "Counter-clockwise")]), 180.0);
                         });

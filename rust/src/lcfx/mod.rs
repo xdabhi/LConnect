@@ -76,20 +76,36 @@ pub fn fallback(effect: &str) -> &'static str {
     }
 }
 
-fn mode_of(effect: &str) -> Option<RgbMode> {
+/// The L-Connect effect that LConnect's own effect becomes on CL fans, which
+/// always run L-Connect's engine, so they look and apply as in L-Connect 3.
+pub fn equivalent(effect: &str) -> &'static str {
     if let Some(m) = MODES.iter().find(|m| m.0 == effect) {
-        return Some(m.2);
+        return m.0;
     }
-    // LConnect's own effects on a part, when another part runs an L-Connect one
-    Some(match effect {
-        "off" => RgbMode::Off,
-        "breathing" => RgbMode::Breathing,
-        "rainbow" | "rainbow_wave" => RgbMode::Rainbow,
-        "meteor" | "spin" => RgbMode::Meteor,
-        "color_cycle" | "wave" => RgbMode::ColorCycle,
-        "twinkle" | "starry_night" => RgbMode::Twinkle,
-        _ => RgbMode::Static,
-    })
+    match effect {
+        "off" => "off",
+        "none" => "none",
+        "breathing" => "lc_breathing",
+        "heartbeat" => "lc_heart_beat",
+        "rainbow" | "rainbow_breathing" => "lc_rainbow_morph",
+        "rainbow_wave" => "lc_rainbow",
+        "aurora" => "lc_gradient_ribbon",
+        "color_cycle" | "wave" => "lc_color_cycle",
+        "meteor" => "lc_meteor",
+        "spin" | "marquee" | "alternating" => "lc_runway",
+        "scanner" => "lc_scan",
+        "twinkle" | "starry_night" | "candle" => "lc_twinkle",
+        "strobe" => "lc_warning",
+        _ => "lc_static",
+    }
+}
+
+fn mode_of(effect: &str) -> Option<RgbMode> {
+    let key = equivalent(effect);
+    if key == "off" {
+        return Some(RgbMode::Off);
+    }
+    MODES.iter().find(|m| m.0 == key).map(|m| m.2)
 }
 
 /// One part's spec as the engine's effect.
@@ -102,11 +118,11 @@ fn to_effect(spec: &Value, scope: RgbScope) -> RgbEffect {
     let direction = if spec.s("direction") == Some("ccw") { RgbDirection::CounterClockwise } else { RgbDirection::Clockwise };
     let mode = mode_of(name).unwrap_or(RgbMode::Static);
     let mut colors = colors;
-    // L-Connect's Static and Breathing take a colour per fan; one colour means all fans
-    if matches!(mode, RgbMode::Static | RgbMode::Breathing) {
-        while colors.len() < 4 {
-            colors.push(*colors.last().unwrap_or(&[255, 255, 255]));
-        }
+    // L-Connect's effects take four colours (Static and Breathing one per fan): repeat
+    // the ones picked, so no colour shows that wasn't chosen
+    let picked = colors.len().max(1);
+    while colors.len() < 4 {
+        colors.push(colors.get(colors.len() % picked).copied().unwrap_or([255, 255, 255]));
     }
     RgbEffect { mode, colors, speed, brightness, direction, scope, disabled }
 }
@@ -117,10 +133,10 @@ pub fn uses_lc(spec: &Value) -> bool {
 }
 
 /// A whole looping animation for a CL-style device from L-Connect's effects, with
-/// its frame interval in hundredths of an RF tick. None when the spec uses no
-/// L-Connect effect (LConnect's own engine draws it then) or the engine refuses it.
+/// its frame interval in hundredths of an RF tick. LConnect's own effects are drawn
+/// as their L-Connect `equivalent`. None when the engine refuses it.
 pub fn render(spec: &Value, layout: ClLayout) -> Option<(Vec<Vec<Rgb>>, u32)> {
-    if !uses_lc(spec) || !(1..=4).contains(&layout.fans) {
+    if !(1..=4).contains(&layout.fans) {
         return None;
     }
     let regions = vec![
@@ -173,6 +189,17 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn picked_colours_only() {
+        // two picked colours repeat; L-Connect's default third and fourth never show
+        let spec = json!({"effect": "wave", "colors": ["#8a5cff", "#ff2030"], "speed": 50, "brightness": 100});
+        let (frames, _) = render(&spec, ClLayout { pump: false, fans: 3 }).unwrap();
+        for f in &frames {
+            // (L-Connect's top brightness scales by 255/256)
+            assert!(f.iter().all(|&c| c == (137, 91, 254) || c == (254, 31, 47)), "{f:?}");
+        }
+    }
+
+    #[test]
     fn every_mode_renders_for_one_to_four_fans() {
         for (key, _, _) in MODES {
             for fans in 1..=4 {
@@ -196,6 +223,8 @@ mod tests {
             assert!(f[24..32].iter().all(|&c| c.0 > 0 && c.1 == 0 && c.2 == 0));
             assert!(f[..24].iter().all(|&c| c == (255, 255, 255)));
         }
-        assert!(render(&json!({"effect": "meteor"}), ClLayout { pump: false, fans: 3 }).is_none());
+        // LConnect's own effects run as their L-Connect equivalent
+        assert!(render(&json!({"effect": "meteor"}), ClLayout { pump: false, fans: 3 }).is_some());
+        assert!(render(&json!({"effect": "meteor"}), ClLayout { pump: false, fans: 5 }).is_none());
     }
 }

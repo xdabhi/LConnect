@@ -469,7 +469,8 @@ impl LedPreview {
         let p = ui.painter_at(rect);
         p.rect_filled(rect, CornerRadius::same(8), t.canvas);
         let now = self.t0.elapsed().as_secs_f64();
-        let colors = if crate::lcfx::uses_lc(spec) {
+        // CL fans run L-Connect's engine, whichever effect is picked
+        let colors = {
             let key = spec.to_string();
             let mut cache = self.lc.borrow_mut();
             if cache.as_ref().map(|c| c.0 != key || c.1 != layout).unwrap_or(true) {
@@ -479,8 +480,6 @@ impl LedPreview {
                 Some((_, _, frames, ms)) if !frames.is_empty() => frames[((now * 1000.0 / ms) as usize) % frames.len()].clone(),
                 _ => effects::cl_frame(spec, now, layout),
             }
-        } else {
-            effects::cl_frame(spec, now, layout)
         };
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(40));
         let n = (layout.fans + usize::from(layout.pump)).max(1) as f32;
