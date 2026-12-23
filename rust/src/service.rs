@@ -572,6 +572,9 @@ impl Service {
         let mut wireless_aio = false;
         let wireless = self.wireless.lock().clone();
         if let Some(w) = &wireless {
+            if let Err(e) = w.send_clock_sync() {
+                log::debug!("clock sync not sent: {e}");
+            }
             let overrides: BTreeMap<String, usize> = cfg
                 .get("wireless_fans")
                 .and_then(|v| v.as_object())

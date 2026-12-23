@@ -19,6 +19,8 @@ pub const RF_PWM: u8 = 0x10;
 pub const RF_SET_RGB: u8 = 0x20;
 pub const RF_AIO_PARAMS: u8 = 0x21;
 pub const RF_MB_LIGHT_SYNC: u8 = 0x27;
+/// The dongle's once-a-second broadcast (L-Connect's RF_ClockSync).
+pub const RF_CLOCK_SYNC: u8 = 0x14;
 
 pub const RF_DATA_SIZE: usize = 240;
 pub const RF_CHUNK: usize = 60;
@@ -761,6 +763,44 @@ impl WirelessController {
         rf[16] = self.slot_index(&dev);
         rf[18..18 + AIO_PARAM_LEN].copy_from_slice(params);
         self.send_frame(&dev, &rf)?;
+        Ok(())
+    }
+
+    /// Broadcast the master clock frame that L-Connect sends every second. Without it the
+    /// fans' firmware drops into a fallback of its own now and then (sgtaziz/lian-li-linux,
+    /// clock_sync.rs). Bytes 14-63 carry the vendor's 0x14 filler: fans that read a
+    /// receiver slot or channel from there must not get real values.
+    pub fn send_clock_sync(&self) -> UsbResult<()> {
+        let (master, channel) = {
+            let st = self.state.lock();
+            (st.master_mac, st.channel)
+        };
+        if master == [0; 6] || !(1..=39).contains(&channel) {
+            return Ok(());
+        }
+        let mut rf = [0u8; RF_DATA_SIZE];
+        rf[0] = RF_SELECT;
+        rf[1] = RF_CLOCK_SYNC;
+        rf[8..14].copy_from_slice(&master);
+        rf[14..64].fill(0x14);
+        let _g = self.tx.lock();
+        if let Some((_, lop, at)) = *self.last_frame.lock() {
+            let gap = if lop == RF_SET_RGB { GAP_AFTER_RGB } else { GAP_BETWEEN_FRAMES };
+            let wait = gap - at.elapsed().as_secs_f64();
+            if wait > 0.0 {
+                std::thread::sleep(Duration::from_secs_f64(wait));
+            }
+        }
+        for idx in 0..RF_DATA_SIZE / RF_CHUNK {
+            let mut pkt = Vec::with_capacity(64);
+            pkt.extend_from_slice(&[USB_CMD_SEND_RF, idx as u8, channel, 0xFF]);
+            pkt.extend_from_slice(&rf[idx * RF_CHUNK..(idx + 1) * RF_CHUNK]);
+            if self.tx.write(&pkt, 1000)? != 64 {
+                return Err(UsbError("short RF write".into()));
+            }
+            sleep_ms(1);
+        }
+        *self.last_frame.lock() = Some(([0; 6], RF_CLOCK_SYNC, Instant::now()));
         Ok(())
     }
 
