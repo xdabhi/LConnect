@@ -12,6 +12,7 @@ pub mod hidwin;
 pub mod ids;
 pub mod ipc;
 pub mod layout;
+pub mod lcfx;
 pub mod openrgb;
 pub mod pawnio;
 pub mod platform;

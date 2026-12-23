@@ -873,9 +873,19 @@ impl Service {
             if self.applied_light.lock().get(&tg.id) == Some(&key) {
                 continue;
             }
+            // `interval` is in hundredths of an RF tick (160 per millisecond)
             let (mut frames, mut interval) = match tg.cl {
-                Some(layout) if layout.led_count() == tg.zones.iter().sum::<usize>() => effects::cl_loop_frames(&tg.spec, layout, 90),
-                _ => effects::loop_frames(&tg.spec, &tg.zones, 90),
+                Some(layout) if layout.led_count() == tg.zones.iter().sum::<usize>() => match crate::lcfx::render(&tg.spec, layout) {
+                    Some((f, h)) => (f, h as i64),
+                    None => {
+                        let (f, ms) = effects::cl_loop_frames(&tg.spec, layout, 90);
+                        (f, ms * 160)
+                    }
+                },
+                _ => {
+                    let (f, ms) = effects::loop_frames(&tg.spec, &tg.zones, 90);
+                    (f, ms * 160)
+                }
             };
             let res: anyhow::Result<()> = (|| {
                 if tg.kind == "wireless" {
@@ -897,7 +907,7 @@ impl Service {
                 } else {
                     let panel = self.panels.lock().get(&tg.id).cloned();
                     if let Some(p) = panel {
-                        let ticks = ((interval as f64 * 1.6).round() as i64).clamp(1, 255) as u8;
+                        let ticks = ((interval as f64 / 100.0).round() as i64).clamp(1, 255) as u8;
                         p.set_ring(&frames, ticks)?;
                     }
                     Ok(())

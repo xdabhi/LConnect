@@ -371,7 +371,8 @@ pub fn build_aio_params(pump_rpm: i64, kind: &str, inputs: AioInputs, brightness
 pub type Rgb = (u8, u8, u8);
 
 /// Build the RF_SET_RGB frame sequence for a looping animation.
-pub fn rgb_upload_packets(target: &[u8; 6], master: &[u8; 6], frames: &[Vec<Rgb>], interval_ms: i64) -> Result<Vec<[u8; RF_DATA_SIZE]>, String> {
+/// `hundredths`: frame interval in hundredths of an RF tick (160 per millisecond).
+pub fn rgb_upload_packets(target: &[u8; 6], master: &[u8; 6], frames: &[Vec<Rgb>], hundredths: i64) -> Result<Vec<[u8; RF_DATA_SIZE]>, String> {
     if frames.is_empty() {
         return Err("no frames".into());
     }
@@ -389,7 +390,7 @@ pub fn rgb_upload_packets(target: &[u8; 6], master: &[u8; 6], frames: &[Vec<Rgb>
     if compressed.len() > MAX_RGB_COMPRESSED {
         return Err(format!("animation too large after compression ({} bytes); use fewer frames", compressed.len()));
     }
-    let hundredths = (interval_ms * 160).clamp(100, 6_553_599);
+    let hundredths = hundredths.clamp(100, 6_553_599);
     let (ticks, frac) = ((hundredths / 100) as u16, (hundredths % 100) as u8);
     let frame_count = frames.len() as u16;
     let mut h: u32 = 0x811C9DC5;
@@ -815,7 +816,8 @@ impl WirelessController {
     }
 
     /// Upload a looping RGB animation that the fans then play on their own.
-    pub fn upload_rgb(&self, dev_id: &str, frames: &[Vec<Rgb>], interval_ms: i64) -> anyhow::Result<()> {
+    /// `hundredths`: frame interval in hundredths of an RF tick (160 per millisecond).
+    pub fn upload_rgb(&self, dev_id: &str, frames: &[Vec<Rgb>], hundredths: i64) -> anyhow::Result<()> {
         let dev = self.require(dev_id).map_err(anyhow::Error::msg)?;
         let leds = dev.led_count();
         if leds > 0 && frames.first().map(|f| f.len()) != Some(leds) {
@@ -842,7 +844,7 @@ impl WirelessController {
                 }
             }
         }
-        let packets = rgb_upload_packets(&dev.mac, &self.master_mac(), frames, interval_ms).map_err(anyhow::Error::msg)?;
+        let packets = rgb_upload_packets(&dev.mac, &self.master_mac(), frames, hundredths).map_err(anyhow::Error::msg)?;
         // Keep the whole upload together: a fan-speed frame from the cooling loop
         // landing between its packets can make the device drop the upload.
         let _whole = self.tx.lock();
@@ -935,7 +937,7 @@ mod tests {
     #[test]
     fn rgb_packets() {
         let frames = vec![vec![(255, 0, 0); 72], vec![(0, 255, 0); 72]];
-        let pk = rgb_upload_packets(&[1; 6], &[9; 6], &frames, 100).unwrap();
+        let pk = rgb_upload_packets(&[1; 6], &[9; 6], &frames, 100 * 160).unwrap();
         let head = pk[0];
         assert_eq!(&head[..2], &[0x12, 0x20]);
         assert_eq!(head[18], 0);

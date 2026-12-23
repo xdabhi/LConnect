@@ -35,6 +35,9 @@ pub const EFFECTS: &[(&str, &str)] = &[
 ];
 
 pub fn is_animated(effect: &str) -> bool {
+    if crate::lcfx::is_lc(effect) {
+        return effect != "lc_static";
+    }
     EFFECTS.iter().any(|e| e.0 == effect) && !matches!(effect, "off" | "static" | "gradient")
 }
 
@@ -203,7 +206,11 @@ impl Mt {
 }
 
 pub fn frame(spec: &Value, t: f64, zones: &[usize]) -> Vec<Rgb> {
-    let effect = spec.s("effect").unwrap_or("static");
+    // an L-Connect effect (CL fans only) on any other device: its closest own effect
+    let effect = match spec.s("effect") {
+        Some(e) if crate::lcfx::is_lc(e) => crate::lcfx::fallback(e),
+        e => e.unwrap_or("static"),
+    };
     let cols = palette(spec);
     let bright = spec.f("brightness").unwrap_or(100.0).trunc().clamp(0.0, 100.0) / 100.0;
     let period = period_seconds(spec.f("speed").unwrap_or(50.0));

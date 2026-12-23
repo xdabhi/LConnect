@@ -766,6 +766,10 @@ impl Lighting {
                     }
                     ui.scope(|ui| {
                         let mut effects: Vec<(String, String)> = w::pairs(effects::EFFECTS);
+                        // L-Connect 3's own hub and ring effects, for CL fans and HydroShift fans
+                        if layout.is_some() && self.part != "pump" {
+                            effects.extend(crate::lcfx::MODES.iter().map(|m| (m.0.to_string(), format!("L-Connect: {}", m.1))));
+                        }
                         if !self.part.starts_with("zone:") {
                             effects.push(("none".into(), "Don't control".into()));
                         }

@@ -409,13 +409,17 @@ impl CurveEditor {
 // --- LED preview -------------------------------------------------------------------
 
 /// Animated preview of an effect spec on a device's LED zones (drawn as rings).
+/// An L-Connect animation drawn once: (spec, layout, frames, frame length in ms).
+type LcCache = Option<(String, effects::ClLayout, Vec<Vec<crate::devices::wireless::Rgb>>, f64)>;
+
 pub struct LedPreview {
     t0: Instant,
+    lc: std::cell::RefCell<LcCache>,
 }
 
 impl Default for LedPreview {
     fn default() -> Self {
-        LedPreview { t0: Instant::now() }
+        LedPreview { t0: Instant::now(), lc: std::cell::RefCell::new(None) }
     }
 }
 
@@ -464,7 +468,20 @@ impl LedPreview {
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 150.0), Sense::hover());
         let p = ui.painter_at(rect);
         p.rect_filled(rect, CornerRadius::same(8), t.canvas);
-        let colors = effects::cl_frame(spec, self.t0.elapsed().as_secs_f64(), layout);
+        let now = self.t0.elapsed().as_secs_f64();
+        let colors = if crate::lcfx::uses_lc(spec) {
+            let key = spec.to_string();
+            let mut cache = self.lc.borrow_mut();
+            if cache.as_ref().map(|c| c.0 != key || c.1 != layout).unwrap_or(true) {
+                *cache = crate::lcfx::render(spec, layout).map(|(f, h)| (key, layout, f, h as f64 / 160.0));
+            }
+            match cache.as_ref() {
+                Some((_, _, frames, ms)) if !frames.is_empty() => frames[((now * 1000.0 / ms) as usize) % frames.len()].clone(),
+                _ => effects::cl_frame(spec, now, layout),
+            }
+        } else {
+            effects::cl_frame(spec, now, layout)
+        };
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(40));
         let n = (layout.fans + usize::from(layout.pump)).max(1) as f32;
         let (w, h) = (rect.width(), rect.height());
