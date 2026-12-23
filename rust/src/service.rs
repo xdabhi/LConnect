@@ -31,6 +31,8 @@ fn pct_to_pwm(pct: f64) -> i64 {
 }
 
 /// A stable text key for a JSON value (serde_json sorts object keys).
+type SyncPlan = (String, Vec<(String, Vec<Vec<Rgb>>, u32)>);
+
 fn spec_key(v: &Value) -> String {
     v.to_string()
 }
@@ -68,6 +70,8 @@ pub struct Service {
     applied_light: Mutex<BTreeMap<String, String>>,
     /// Wireless uploads: id -> (seen on the device, resends, effect key).
     light_confirm: Mutex<BTreeMap<String, (bool, u32, String)>>,
+    /// Device sequencing: (settings key, each device's frames and interval).
+    sync_cache: Mutex<Option<SyncPlan>>,
     screen_frames: Mutex<BTreeMap<String, f64>>,
     threads: Mutex<Vec<JoinHandle<()>>>,
     stop: Mutex<bool>,
@@ -102,6 +106,7 @@ impl Service {
             light_dirty: AtomicBool::new(true),
             applied_light: Mutex::new(BTreeMap::new()),
             light_confirm: Mutex::new(BTreeMap::new()),
+            sync_cache: Mutex::new(None),
             screen_frames: Mutex::new(BTreeMap::new()),
             threads: Mutex::new(Vec::new()),
             stop: Mutex::new(false),
@@ -854,13 +859,44 @@ impl Service {
         false
     }
 
+    /// Device sequencing: the devices in the sync order, each with its frames.
+    fn sync_frames(&self, targets: &[Target]) -> BTreeMap<String, (Vec<Vec<Rgb>>, i64, String)> {
+        let cfg = self.cfg();
+        let Some(sync) = cfg.get("sync").filter(|s| config::truthy(s.get("enabled"))) else {
+            *self.sync_cache.lock() = None;
+            return BTreeMap::new();
+        };
+        let ids = |k: &str| -> Vec<String> { sync.get(k).and_then(|o| o.as_array()).map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default() };
+        let skip = ids("skip");
+        let order: Vec<String> = ids("order").into_iter().filter(|id| !skip.contains(id)).collect();
+        let devs: Vec<(String, effects::ClLayout)> = order
+            .iter()
+            .filter_map(|id| {
+                let tg = targets.iter().find(|t| t.kind == "wireless" && &t.id == id)?;
+                let l = tg.cl.filter(|l| l.led_count() == tg.zones.iter().sum::<usize>())?;
+                Some((id.clone(), l))
+            })
+            .collect();
+        let key = spec_key(&json!([sync, devs.iter().map(|d| (d.0.clone(), d.1.pump, d.1.fans)).collect::<Vec<_>>()]));
+        let mut cache = self.sync_cache.lock();
+        if cache.as_ref().map(|c| c.0 != key).unwrap_or(true) {
+            *cache = Some((key.clone(), crate::lcfx::sync_plan(sync, &devs)));
+        }
+        cache.as_ref().unwrap().1.iter().map(|(id, f, h)| (id.clone(), (f.clone(), *h as i64, format!("sync:{key}")))).collect()
+    }
+
     fn apply_hardware_lighting(&self, targets: &[Target]) {
         let wireless = self.wireless.lock().clone();
+        let synced = self.sync_frames(targets);
         for tg in targets {
             if tg.kind != "wireless" && tg.kind != "h2ring" {
                 continue;
             }
-            let key = spec_key(&json!([tg.spec, tg.zones]));
+            let plan = synced.get(&tg.id);
+            let key = match plan {
+                Some(p) => p.2.clone(),
+                None => spec_key(&json!([tg.spec, tg.zones])),
+            };
             if tg.kind == "wireless" && self.applied_light.lock().get(&tg.id) == Some(&key) {
                 if let Some(w) = &wireless {
                     if let (Some(dev), Some((sent, at))) = (w.get(&tg.id), w.uploaded_effect(&tg.id)) {
@@ -875,10 +911,22 @@ impl Service {
             }
             // `interval` is in hundredths of an RF tick (160 per millisecond)
             let (mut frames, mut interval) = match tg.cl {
+                _ if plan.is_some() => {
+                    let p = plan.unwrap();
+                    (p.0.clone(), p.1)
+                }
                 Some(layout) if layout.led_count() == tg.zones.iter().sum::<usize>() => match crate::lcfx::render(&tg.spec, layout) {
                     Some((f, h)) => (f, h as i64),
                     None => {
                         let (f, ms) = effects::cl_loop_frames(&tg.spec, layout, 90);
+                        (f, ms * 160)
+                    }
+                },
+                // the USB-mode pump ring: L-Connect's pump effects too
+                _ if tg.kind == "h2ring" => match crate::lcfx::pump_animation(&tg.spec) {
+                    Some((f, h)) => (f, h as i64),
+                    None => {
+                        let (f, ms) = effects::loop_frames(&tg.spec, &tg.zones, 90);
                         (f, ms * 160)
                     }
                 },

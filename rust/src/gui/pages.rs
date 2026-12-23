@@ -520,6 +520,172 @@ pub struct Lighting {
     zone_leds_for: Option<(String, String, u64)>,
     /// Strips on the header being edited (an ARGB cable sleeve); 0 = LED by LED.
     zone_rows: i64,
+    sync: SyncEditor,
+}
+
+/// Device order: L-Connect 3's Sync lighting, one effect through several devices.
+#[derive(Default)]
+struct SyncEditor {
+    loaded: Option<u64>,
+    enabled: bool,
+    kind: String,
+    order: Vec<String>,
+    skip: Vec<String>,
+    reverse: Vec<String>,
+    effect: String,
+    colors: Vec<String>,
+    speed: i64,
+    brightness: i64,
+    direction: String,
+}
+
+impl SyncEditor {
+    fn load(&mut self, cfg: &Value, devices: &[(String, String)]) {
+        let s = cfg.get("sync").cloned().unwrap_or(Value::Null);
+        let ids = |k: &str| -> Vec<String> { s.get(k).and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default() };
+        self.enabled = config::truthy(s.get("enabled"));
+        self.kind = s.s_or("kind", "continuous").to_string();
+        self.order = ids("order");
+        self.skip = ids("skip");
+        self.reverse = ids("reverse");
+        self.effect = s.s_or("effect", "lc_meteor").to_string();
+        self.colors = s.get("colors").and_then(|c| c.as_array()).map(|a| a.iter().filter_map(|c| c.as_str().map(String::from)).collect()).unwrap_or_default();
+        if self.colors.is_empty() {
+            self.colors = vec!["#8a5cff".into(), "#ff2030".into()];
+        }
+        self.speed = s.f_or("speed", 50.0) as i64;
+        self.brightness = s.f_or("brightness", 100.0) as i64;
+        self.direction = s.s_or("direction", "cw").to_string();
+        self.fit(devices);
+    }
+
+    /// Keep the saved order, drop devices that are gone and add new ones at the end.
+    fn fit(&mut self, devices: &[(String, String)]) {
+        self.order.retain(|id| devices.iter().any(|d| &d.0 == id));
+        for (id, _) in devices {
+            if !self.order.contains(id) {
+                self.order.push(id.clone());
+            }
+        }
+    }
+
+    fn spec(&self) -> Value {
+        json!({
+            "enabled": self.enabled, "kind": self.kind, "order": self.order, "skip": self.skip, "reverse": self.reverse,
+            "effect": self.effect, "colors": self.colors, "speed": self.speed, "brightness": self.brightness, "direction": self.direction,
+        })
+    }
+
+    fn ui(&mut self, ui: &mut Ui, sh: &mut Shared, t: &Tokens, devices: &[(String, String)]) {
+        if self.loaded != Some(sh.config_gen) {
+            self.load(&sh.cfg, devices);
+            self.loaded = Some(sh.config_gen);
+        }
+        self.fit(devices);
+        w::card(ui, t, |ui| {
+            w::card_title(ui, t, "Device order");
+            ui.add_space(6.0);
+            w::form_row(ui, t, "", |ui| {
+                ui.checkbox(&mut self.enabled, "Run one effect through these devices");
+            });
+            w::form_row(ui, t, "Mode", |ui| {
+                w::combo(ui, "sync_kind", &mut self.kind, &w::pairs(&[("continuous", "Flow from device to device"), ("matched", "Same on every device")]), 240.0);
+            });
+            w::form_row(ui, t, "Order", |ui| {
+                ui.vertical(|ui| {
+                    if devices.is_empty() {
+                        ui.label(egui::RichText::new("No Lian Li fans or AIO found.").small().color(t.muted));
+                    }
+                    let mut swap: Option<(usize, usize)> = None;
+                    let n = self.order.len();
+                    for (i, id) in self.order.clone().iter().enumerate() {
+                        let name = devices.iter().find(|d| &d.0 == id).map(|d| d.1.clone()).unwrap_or_else(|| id.clone());
+                        ui.horizontal(|ui| {
+                            let mut on = !self.skip.contains(id);
+                            if ui.checkbox(&mut on, format!("{}. {name}", i + 1)).changed() {
+                                self.skip.retain(|x| x != id);
+                                if !on {
+                                    self.skip.push(id.clone());
+                                }
+                            }
+                            if ui.add_enabled(i > 0, egui::Button::new("↑")).on_hover_text("Earlier in the order").clicked() {
+                                swap = Some((i, i - 1));
+                            }
+                            if ui.add_enabled(i + 1 < n, egui::Button::new("↓")).on_hover_text("Later in the order").clicked() {
+                                swap = Some((i, i + 1));
+                            }
+                            let mut rev = self.reverse.contains(id);
+                            if ui.checkbox(&mut rev, "Reverse").on_hover_text("Run the effect through this device the other way").changed() {
+                                self.reverse.retain(|x| x != id);
+                                if rev {
+                                    self.reverse.push(id.clone());
+                                }
+                            }
+                        });
+                    }
+                    if let Some((a, b)) = swap {
+                        self.order.swap(a, b);
+                    }
+                });
+            });
+            let matched = self.kind == "matched";
+            let modes: Vec<(String, String)> = crate::lcfx::SYNC_MODES
+                .iter()
+                .filter(|m| !matched || matches!(m.0, "lc_rainbow" | "lc_rainbow_morph" | "lc_static" | "lc_breathing" | "lc_runway" | "lc_meteor" | "lc_twinkle"))
+                .map(|m| (m.0.to_string(), m.1.to_string()))
+                .collect();
+            if !modes.iter().any(|m| m.0 == self.effect) {
+                self.effect = modes[0].0.clone();
+            }
+            w::form_row(ui, t, "Effect", |ui| {
+                w::combo(ui, "sync_effect", &mut self.effect, &modes, 220.0);
+            });
+            w::form_row(ui, t, "Colours", |ui| {
+                for c in self.colors.iter_mut() {
+                    w::color_button(ui, c);
+                }
+                if ui.add_enabled(self.colors.len() < 6, egui::Button::new("+").min_size(egui::vec2(32.0, 26.0))).clicked() {
+                    self.colors.push("#ffffff".into());
+                }
+                if ui.add_enabled(self.colors.len() > 1, egui::Button::new("−").min_size(egui::vec2(32.0, 26.0))).clicked() {
+                    self.colors.pop();
+                }
+            });
+            w::form_row(ui, t, "Speed", |ui| {
+                let mut lvl = (((self.speed.clamp(1, 100) - 1) as f64 / 99.0) * 4.0).round() as i64;
+                if ui.add(egui::Slider::new(&mut lvl, 0..=4).custom_formatter(|v, _| format!("{}", v as i64 + 1))).changed() {
+                    self.speed = [1, 25, 50, 75, 100][lvl as usize];
+                }
+            });
+            w::form_row(ui, t, "Brightness", |ui| {
+                let mut lvl = (self.brightness.clamp(0, 100) as f64 / 25.0).round() as i64;
+                if ui.add(egui::Slider::new(&mut lvl, 0..=4).custom_formatter(|v, _| format!("{}%", v as i64 * 25))).changed() {
+                    self.brightness = lvl * 25;
+                }
+            });
+            w::form_row(ui, t, "Direction", |ui| {
+                w::combo(ui, "sync_dir", &mut self.direction, &w::pairs(&[("cw", "Clockwise"), ("ccw", "Counter-clockwise")]), 180.0);
+            });
+            w::form_row(ui, t, "", |ui| {
+                ui.set_max_width(420.0);
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new("While this is on, the ticked devices run this effect and ignore their own. The pump ring is the first part of the AIO.")
+                            .small()
+                            .color(t.muted),
+                    )
+                    .wrap(),
+                );
+            });
+        });
+        ui.add_space(10.0);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+            if w::primary_button(ui, t, "Apply").clicked() {
+                sh.cfg.as_object_mut().unwrap().insert("sync".into(), self.spec());
+                sh.push_config();
+            }
+        });
+    }
 }
 
 impl Lighting {
@@ -631,6 +797,23 @@ impl Lighting {
         }
         targets[0].3 = targets.iter().any(|t| t.3);
         targets[0].2 = all_parts;
+        // Lian Li fans and AIOs can take part in device order
+        let sync_devices: Vec<(String, String)> = targets
+            .iter()
+            .zip(&labels)
+            .skip(1)
+            .filter(|(t, _)| t.2.iter().any(|p| p == "hub" || p == "pump") && sh.devices().iter().any(|d| d.s("id") == Some(&t.0) && d.s("type") == Some("wireless")))
+            .map(|(t, l)| (t.0.clone(), l.split("  ·  ").next().unwrap_or(l).to_string()))
+            .collect();
+        let sync_on = sh.cfg.get("sync").is_some_and(|s| config::truthy(s.get("enabled")));
+        labels.push(format!("Device order (sync){}", if sync_on { "  ·  on" } else { "" }));
+        if self.row == labels.len() - 1 {
+            ui.horizontal_top(|ui| {
+                target_list(ui, t, "light_targets", &labels, &mut self.row, 280.0);
+                ui.vertical(|ui| self.sync.ui(ui, sh, t, &sync_devices));
+            });
+            return;
+        }
         self.row = self.row.min(targets.len() - 1);
         let (dev_id, zones, parts, old_service) = targets[self.row].clone();
         let zinfo = zone_infos[self.row].clone();
@@ -675,6 +858,15 @@ impl Lighting {
                 w::card(ui, t, |ui| {
                     w::card_title(ui, t, "Effect");
                     ui.add_space(6.0);
+                    let in_sync = sh.cfg.get("sync").filter(|s| config::truthy(s.get("enabled"))).is_some_and(|s| {
+                        let has = |k: &str| s.get(k).and_then(|v| v.as_array()).is_some_and(|a| a.iter().any(|v| v.as_str() == Some(dev_id.as_str())));
+                        has("order") && !has("skip")
+                    });
+                    if in_sync {
+                        w::form_row(ui, t, "", |ui| {
+                            ui.label(egui::RichText::new("This device runs the Device order effect while sync is on.").small().color(t.muted));
+                        });
+                    }
                     if dev_id != "*" {
                         w::form_row(ui, t, "", |ui| {
                             if ui.checkbox(&mut self.follow, "Use the global effect").changed() && self.follow {
@@ -733,7 +925,7 @@ impl Lighting {
                     }
                     // CL fans run L-Connect 3's effects: show a saved LConnect effect as
                     // the L-Connect one it runs as
-                    let lc_part = layout.is_some() && self.part != "pump";
+                    let lc_part = layout.is_some();
                     if lc_part && !matches!(self.effect.as_str(), "off" | "none") && !crate::lcfx::is_lc(&self.effect) {
                         self.effect = crate::lcfx::equivalent(&self.effect).to_string();
                     }
@@ -771,9 +963,10 @@ impl Lighting {
                         }
                     }
                     ui.scope(|ui| {
-                        // CL fans and HydroShift fans get L-Connect 3's own list, as in L-Connect
+                        // CL fans, HydroShift fans and its pump ring get L-Connect 3's own list
                         let mut effects: Vec<(String, String)> = if lc_part {
-                            let mut v: Vec<(String, String)> = crate::lcfx::MODES.iter().map(|m| (m.0.to_string(), m.1.to_string())).collect();
+                            let pump_only = if self.part == "pump" { crate::lcfx::PUMP_ONLY } else { &[] };
+                            let mut v: Vec<(String, String)> = crate::lcfx::MODES.iter().chain(pump_only).map(|m| (m.0.to_string(), m.1.to_string())).collect();
                             v.push(("off".into(), "Off".into()));
                             v
                         } else {

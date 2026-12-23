@@ -42,6 +42,18 @@ pub enum RgbMode {
     Drumming,
     Boomerang,
     CandyBox,
+    /// Pump-ring only.
+    Pump,
+    Bounce,
+    /// Sync lighting only.
+    Stack,
+    CoverCycle,
+    Wave,
+    MeteorShower,
+    BlowUp,
+    SeaFlow,
+    Ripple,
+    Echo,
     /// Not a CL mode; keeps the engine's catch-all match arms meaningful.
     Other,
 }

@@ -7,7 +7,7 @@ use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 
 /// Keys whose dict values replace the default instead of being merged into it.
-const REPLACE_KEYS: &[&str] = &["cooling", "lighting", "screens", "curves", "names", "wireless_fans", "thermalright"];
+const REPLACE_KEYS: &[&str] = &["cooling", "lighting", "sync", "screens", "curves", "names", "wireless_fans", "thermalright"];
 
 pub fn default_curves() -> Value {
     json!({

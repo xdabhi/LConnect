@@ -12,6 +12,10 @@
 pub(crate) mod chase;
 #[allow(dead_code, clippy::all)]
 pub(crate) mod cl;
+#[allow(dead_code, clippy::all)]
+pub(crate) mod h2;
+#[allow(dead_code, clippy::all)]
+pub(crate) mod sync;
 pub mod shared;
 
 use crate::config::Get;
@@ -58,6 +62,9 @@ pub const MODES: &[(&str, &str, RgbMode)] = &[
     ("lc_candy_box", "Candy Box", RgbMode::CandyBox),
 ];
 
+/// Effects only the HydroShift II pump ring has.
+pub const PUMP_ONLY: &[(&str, &str, RgbMode)] = &[("lc_pump", "Pump", RgbMode::Pump), ("lc_bounce", "Bounce", RgbMode::Bounce)];
+
 pub fn is_lc(effect: &str) -> bool {
     effect.starts_with("lc_")
 }
@@ -79,7 +86,7 @@ pub fn fallback(effect: &str) -> &'static str {
 /// The L-Connect effect that LConnect's own effect becomes on CL fans, which
 /// always run L-Connect's engine, so they look and apply as in L-Connect 3.
 pub fn equivalent(effect: &str) -> &'static str {
-    if let Some(m) = MODES.iter().find(|m| m.0 == effect) {
+    if let Some(m) = MODES.iter().chain(PUMP_ONLY).find(|m| m.0 == effect) {
         return m.0;
     }
     match effect {
@@ -105,7 +112,7 @@ fn mode_of(effect: &str) -> Option<RgbMode> {
     if key == "off" {
         return Some(RgbMode::Off);
     }
-    MODES.iter().find(|m| m.0 == key).map(|m| m.2)
+    MODES.iter().chain(PUMP_ONLY).find(|m| m.0 == key).map(|m| m.2)
 }
 
 /// One part's spec as the engine's effect.
@@ -151,28 +158,185 @@ pub fn render(spec: &Value, layout: ClLayout) -> Option<(Vec<Vec<Rgb>>, u32)> {
         }
     };
     let hundredths = anim.interval_hundredths.max(100);
-    let pump = layout.pump.then(|| {
-        let mut p = effects::part_spec(spec, "pump");
-        if let Some(name) = p.s("effect").filter(|e| is_lc(e)).map(fallback) {
-            p["effect"] = Value::from(name);
-        }
-        p
-    });
-    let frames = anim
-        .frames
-        .iter()
-        .enumerate()
-        .map(|(k, f)| {
+    if !layout.pump {
+        let frames = anim.frames.iter().map(|f| f.iter().map(|c| (c[0], c[1], c[2])).collect()).collect();
+        return Some((frames, hundredths));
+    }
+    // The pump ring runs its own L-Connect animation; play both on one clock.
+    let pspec = effects::part_spec(spec, "pump");
+    let (pframes, ph) = pump_animation(&pspec).unwrap_or_else(|| (vec![vec![(0, 0, 0); 24]], hundredths));
+    let (n, p) = (anim.frames.len().max(1), pframes.len().max(1));
+    let fan_loop = n as u64 * hundredths as u64;
+    let pump_loop = p as u64 * ph as u64;
+    // the longer loop sets the frame count and interval
+    let (count, step) = if pump_loop > fan_loop && p > 1 { (p, ph) } else { (n, hundredths) };
+    let frames = (0..count)
+        .map(|k| {
+            let t = k as u64 * step as u64;
             let mut out: Vec<Rgb> = Vec::with_capacity(layout.led_count());
-            if let Some(p) = &pump {
-                let t = k as f64 * hundredths as f64 / 160_000.0;
-                out.extend(if p.s("effect") == Some("none") { vec![(0, 0, 0); 24] } else { effects::frame(p, t, &[24]) });
-            }
-            out.extend(f.iter().map(|c| (c[0], c[1], c[2])));
+            out.extend_from_slice(&pframes[((t / ph.max(1) as u64) as usize) % p]);
+            out.extend(anim.frames[((t / hundredths as u64) as usize) % n].iter().map(|c| (c[0], c[1], c[2])));
             out
         })
         .collect();
-    Some((frames, hundredths))
+    Some((frames, step))
+}
+
+/// The 24-LED pump ring as an L-Connect animation: its own pump effect where L-Connect
+/// has one, otherwise the fans' version of the effect laid around the ring, so the
+/// ring can run the same effect as the fans. None when the ring isn't controlled.
+pub fn pump_animation(spec: &Value) -> Option<(Vec<Vec<Rgb>>, u32)> {
+    if spec.s("effect") == Some("none") {
+        return None;
+    }
+    let effect = to_effect(spec, RgbScope::All);
+    let to_rgb = |f: &Vec<[u8; 3]>| f.iter().map(|c| (c[0], c[1], c[2])).collect::<Vec<Rgb>>();
+    if let Some((frames, h)) = h2::render(&effect) {
+        return Some((frames.iter().map(to_rgb).collect(), h.max(100)));
+    }
+    // three fans' outer rings are a 24-LED loop, the size of the pump ring
+    let outer = RgbEffect { scope: RgbScope::Outer, ..effect };
+    let anim = cl::render(&[RgbRegionConfig { effect: outer, flip: false }], 3).ok()?;
+    let frames = anim
+        .frames
+        .iter()
+        .map(|f| {
+            // fan k's ring LED 8 + (7 - i) is step i of the loop; the pump ring runs
+            // the other way round (LED 23 is step 0), as L-Connect's own pump effects do
+            let mut ring = vec![(0, 0, 0); 24];
+            for (fan, chunk) in f.chunks(24).enumerate().take(3) {
+                for i in 0..8 {
+                    let c = chunk[15 - i];
+                    ring[23 - (fan * 8 + i)] = (c[0], c[1], c[2]);
+                }
+            }
+            ring
+        })
+        .collect();
+    Some((frames, anim.interval_hundredths.max(100)))
+}
+
+/// L-Connect 3's Sync lighting effects (key, label, engine mode), in L-Connect's order.
+pub const SYNC_MODES: &[(&str, &str, RgbMode)] = &[
+    ("lc_rainbow", "Rainbow", RgbMode::Rainbow),
+    ("lc_rainbow_morph", "Rainbow Morph", RgbMode::RainbowMorph),
+    ("lc_static", "Static", RgbMode::Static),
+    ("lc_breathing", "Breathing", RgbMode::Breathing),
+    ("lc_runway", "Runway", RgbMode::Runway),
+    ("lc_meteor", "Meteor", RgbMode::Meteor),
+    ("lc_stack", "Stack", RgbMode::Stack),
+    ("lc_twinkle", "Twinkle", RgbMode::Twinkle),
+    ("lc_color_cycle", "Color Cycle", RgbMode::ColorCycle),
+    ("lc_cover_cycle", "Cover Cycle", RgbMode::CoverCycle),
+    ("lc_wave", "Wave", RgbMode::Wave),
+    ("lc_meteor_shower", "Meteor Shower", RgbMode::MeteorShower),
+    ("lc_disco", "Disco", RgbMode::Disco),
+    ("lc_blow_up", "Blow Up", RgbMode::BlowUp),
+    ("lc_heart_beat", "Heart Beat", RgbMode::HeartBeat),
+    ("lc_warning", "Warning", RgbMode::Warning),
+    ("lc_sea_flow", "Sea Flow", RgbMode::SeaFlow),
+    ("lc_ripple", "Ripple", RgbMode::Ripple),
+    ("lc_echo", "Echo", RgbMode::Echo),
+];
+
+/// Each physical LED's place on the sync line: the pump ring's 24 first (in its own
+/// order), then each fan as 8 steps, its hub and both ring rows lit together (hub LED k
+/// and ring LED 8 + (7 - k) share step k), as in sgtaziz/lian-li-linux's sync layout.
+pub fn sync_map(layout: ClLayout) -> Vec<usize> {
+    let mut map = Vec::with_capacity(layout.led_count());
+    let base = if layout.pump {
+        map.extend(0..24);
+        24
+    } else {
+        0
+    };
+    for fan in 0..layout.fans {
+        let b = base + fan * 8;
+        map.extend((0..8).map(|k| b + k));
+        map.extend((0..8).rev().map(|k| b + k));
+        map.extend((0..8).rev().map(|k| b + k));
+    }
+    map
+}
+
+fn sync_steps(layout: ClLayout) -> usize {
+    (if layout.pump { 24 } else { 0 }) + layout.fans * 8
+}
+
+/// Device sequencing (L-Connect 3's Sync lighting): one effect along a line through
+/// `devices` in order. "continuous" draws one effect over the whole line, so it flows
+/// from device to device; "matched" has every device run the same effect at once.
+/// `sync` holds effect, colors, speed, brightness, direction, kind and reverse (ids
+/// laid the other way round). Returns each device's frames and interval, all sharing
+/// one frame count and interval so they stay in step.
+pub fn sync_plan(sync: &Value, devices: &[(String, ClLayout)]) -> Vec<(String, Vec<Vec<Rgb>>, u32)> {
+    let devices: Vec<&(String, ClLayout)> = devices.iter().filter(|d| (1..=4).contains(&d.1.fans) || d.1.pump).collect();
+    if devices.is_empty() {
+        return Vec::new();
+    }
+    let key = sync.s("effect").unwrap_or("lc_rainbow");
+    let mode = SYNC_MODES.iter().find(|m| m.0 == key).map(|m| m.2).unwrap_or(RgbMode::Rainbow);
+    let native = sync.s("kind") == Some("matched") || matches!(mode, RgbMode::RainbowMorph | RgbMode::Twinkle);
+    let reversed = |id: &str| sync.get("reverse").and_then(|r| r.as_array()).is_some_and(|a| a.iter().any(|v| v.as_str() == Some(id)));
+    let mut out: Vec<(String, Vec<Vec<Rgb>>, u32)> = Vec::new();
+    if native && MODES.iter().any(|m| m.0 == key) {
+        // every device draws the effect itself; L-Connect's per-device version
+        let mut spec = sync.clone();
+        if let Some(o) = spec.as_object_mut() {
+            o.remove("regions");
+        }
+        for (id, layout) in &devices {
+            let (frames, h) = if layout.fans == 0 {
+                match pump_animation(&spec) {
+                    Some(a) => a,
+                    None => continue,
+                }
+            } else {
+                match render(&spec, *layout) {
+                    Some(a) => a,
+                    None => continue,
+                }
+            };
+            out.push((id.clone(), frames, h));
+        }
+    } else {
+        let mut effect = to_effect(sync, RgbScope::All);
+        effect.mode = if native { RgbMode::Rainbow } else { mode };
+        // the Sync list takes up to six colours, unused ones black
+        effect.colors = effects::palette(sync).into_iter().take(6).map(|(r, g, b)| [r, g, b]).collect();
+        let total: usize = devices.iter().map(|d| sync_steps(d.1)).sum();
+        let Some(anim) = sync::render(&effect, total.max(24)) else { return Vec::new() };
+        let h = anim.interval_hundredths.max(100);
+        let mut offset = 0;
+        for (id, layout) in &devices {
+            let steps = sync_steps(*layout);
+            let map = sync_map(*layout);
+            let rev = reversed(id);
+            let frames = anim
+                .frames
+                .iter()
+                .map(|f| map.iter().map(|&l| {
+                    let c = f[offset + if rev { steps - 1 - l } else { l }];
+                    (c[0], c[1], c[2])
+                }).collect())
+                .collect();
+            offset += steps;
+            out.push((id.clone(), frames, h));
+        }
+    }
+    // Every device must fit one upload. Halving the frames of one alone would put it
+    // out of step, so halve them all together.
+    for _ in 0..6 {
+        let too_big = out.iter().any(|(_, f, h)| crate::devices::wireless::rgb_upload_packets(&[0; 6], &[0; 6], f, *h as i64).is_err());
+        if !too_big {
+            break;
+        }
+        for (_, f, h) in out.iter_mut() {
+            *f = f.iter().step_by(2).cloned().collect();
+            *h *= 2;
+        }
+    }
+    out
 }
 
 /// The frame the device shows at time `t` (seconds), for the app's preview.
@@ -187,6 +351,60 @@ pub fn frame_at(spec: &Value, layout: ClLayout, t: f64) -> Option<Vec<Rgb>> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn pump_ring_runs_the_fans_effect_in_step() {
+        // Color Cycle has no pump version: the ring runs the fans' wipe, frame for frame
+        let spec = json!({"effect": "lc_color_cycle", "colors": ["#8a5cff", "#ff2030"], "speed": 50, "brightness": 100});
+        let (frames, _) = render(&spec, ClLayout { pump: true, fans: 3 }).unwrap();
+        let fan_only = render(&spec, ClLayout { pump: false, fans: 3 }).unwrap().0;
+        assert_eq!(frames.len(), fan_only.len());
+        for (f, g) in frames.iter().zip(&fan_only) {
+            assert_eq!(&f[24..], &g[..]);
+            // ring LED 23 - i matches the first fan's ring step i
+            for i in 0..8 {
+                assert_eq!(f[23 - i], g[15 - i]);
+            }
+        }
+        // every effect gives the pump ring something
+        for (key, _, _) in MODES.iter().chain(PUMP_ONLY) {
+            let (f, _) = pump_animation(&json!({"effect": key, "colors": ["#ff0000"], "speed": 50, "brightness": 100})).unwrap_or_else(|| panic!("{key}"));
+            assert!(!f.is_empty() && f.iter().all(|x| x.len() == 24), "{key}");
+        }
+    }
+
+    #[test]
+    fn sync_flows_from_device_to_device() {
+        let devs = vec![
+            ("aio".to_string(), ClLayout { pump: true, fans: 3 }),
+            ("top".to_string(), ClLayout { pump: false, fans: 3 }),
+            ("bottom".to_string(), ClLayout { pump: false, fans: 3 }),
+        ];
+        for (key, _, _) in SYNC_MODES {
+            for kind in ["continuous", "matched"] {
+                let sync = json!({"effect": key, "kind": kind, "colors": ["#ff0000", "#00ff00", "#0000ff"], "speed": 50, "brightness": 100});
+                let plan = sync_plan(&sync, &devs);
+                assert_eq!(plan.len(), 3, "{key} {kind}");
+                let (n, h) = (plan[0].1.len(), plan[0].2);
+                assert!(n > 0 && h >= 100);
+                for (id, f, hh) in &plan {
+                    let layout = devs.iter().find(|d| &d.0 == id).unwrap().1;
+                    assert!(f.iter().all(|x| x.len() == layout.led_count()), "{key} {id}");
+                    // continuous: one clock for all
+                    if kind == "continuous" && !matches!(*key, "lc_rainbow_morph" | "lc_twinkle") {
+                        assert_eq!((f.len(), *hh), (n, h), "{key}");
+                    }
+                    assert!(crate::devices::wireless::rgb_upload_packets(&[0; 6], &[0; 6], f, *hh as i64).is_ok(), "{key} {kind} {id}");
+                }
+            }
+        }
+        // a meteor's head reaches the second device after it leaves the first
+        let plan = sync_plan(&json!({"effect": "lc_meteor", "colors": ["#ff0000"], "speed": 50, "brightness": 100}), &devs[1..]);
+        let lit = |f: &Vec<Rgb>| f.iter().any(|c| c.0 > 200);
+        let first = (0..plan[0].1.len()).find(|&k| lit(&plan[0].1[k])).unwrap();
+        let second = (0..plan[1].1.len()).find(|&k| lit(&plan[1].1[k])).unwrap();
+        assert!(second > first, "{first} {second}");
+    }
 
     #[test]
     fn picked_colours_only() {
@@ -218,10 +436,11 @@ mod tests {
         assert!(uses_lc(&spec));
         let (frames, _) = render(&spec, ClLayout { pump: true, fans: 3 }).unwrap();
         assert!(frames.iter().all(|f| f.len() == 24 + 72));
-        // the hub stays red; the pump ring takes the whole-device white
+        // the hub stays red; the pump ring takes the whole-device white (L-Connect's
+        // Static on the pump, which caps white's current as L-Connect does)
         for f in &frames {
             assert!(f[24..32].iter().all(|&c| c.0 > 0 && c.1 == 0 && c.2 == 0));
-            assert!(f[..24].iter().all(|&c| c == (255, 255, 255)));
+            assert!(f[..24].iter().all(|&c| c.0 > 150 && c.0 == c.1 && c.1 == c.2 && c == f[0]), "{:?}", &f[..24]);
         }
         // LConnect's own effects run as their L-Connect equivalent
         assert!(render(&json!({"effect": "meteor"}), ClLayout { pump: false, fans: 3 }).is_some());
