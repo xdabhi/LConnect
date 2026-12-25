@@ -72,6 +72,8 @@ pub struct Service {
     light_confirm: Mutex<BTreeMap<String, (bool, u32, String)>>,
     /// Device sequencing: (settings key, each device's frames and interval).
     sync_cache: Mutex<Option<SyncPlan>>,
+    /// The dongle's RGB clock: (ticks of 0.625 ms, when read).
+    sync_clock: Mutex<(u64, Instant)>,
     screen_frames: Mutex<BTreeMap<String, f64>>,
     threads: Mutex<Vec<JoinHandle<()>>>,
     stop: Mutex<bool>,
@@ -107,6 +109,7 @@ impl Service {
             applied_light: Mutex::new(BTreeMap::new()),
             light_confirm: Mutex::new(BTreeMap::new()),
             sync_cache: Mutex::new(None),
+            sync_clock: Mutex::new((0, Instant::now())),
             screen_frames: Mutex::new(BTreeMap::new()),
             threads: Mutex::new(Vec::new()),
             stop: Mutex::new(false),
@@ -786,16 +789,22 @@ impl Service {
                 if tg.kind != "ledring" && tg.kind != "openrgb" && tg.kind != "nzxt" {
                     continue;
                 }
-                if !effects::spec_animated(&tg.spec) && !force {
+                let synced = self.sync_live(&tg.id);
+                if synced.is_none() && !effects::spec_animated(&tg.spec) && !force {
                     continue;
                 }
-                let colors = if tg.kind == "ledring" { effects::frame(&tg.spec, t, &tg.zones) } else { effects::zoned_frame_rows(&tg.spec, t, &tg.zones, &tg.rows) };
+                let colors = match synced {
+                    Some(c) => c,
+                    None if tg.kind == "ledring" => effects::frame(&tg.spec, t, &tg.zones),
+                    None => effects::zoned_frame_rows(&tg.spec, t, &tg.zones, &tg.rows),
+                };
                 if tg.kind == "openrgb" {
                     self.bridge().show(&tg.id, &colors);
                 } else if tg.kind == "nzxt" {
                     let board = self.boards.lock().get(&tg.id).cloned();
                     if let Some(b) = board {
-                        if let Err(e) = b.show(&colors, force, effects::spec_animated(&tg.spec)) {
+                        let live = effects::spec_animated(&tg.spec) || self.sync_live(&tg.id).is_some();
+                        if let Err(e) = b.show(&colors, force, live) {
                             self.set_error(&tg.id, e.to_string());
                             b.close();
                             self.boards.lock().remove(&tg.id);
@@ -813,7 +822,7 @@ impl Service {
             }
             // Nothing animated: the static colours are already on the devices, so wake
             // less often (keeps the idle CPU near zero).
-            let streaming = targets.iter().any(|tg| matches!(tg.kind, "ledring" | "openrgb" | "nzxt") && effects::spec_animated(&tg.spec));
+            let streaming = targets.iter().any(|tg| matches!(tg.kind, "ledring" | "openrgb" | "nzxt") && (effects::spec_animated(&tg.spec) || self.sync_live(&tg.id).is_some()));
             if self.wait(if streaming { frame } else { Duration::from_millis(200) }) {
                 break;
             }
@@ -869,20 +878,45 @@ impl Service {
         let ids = |k: &str| -> Vec<String> { sync.get(k).and_then(|o| o.as_array()).map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default() };
         let skip = ids("skip");
         let order: Vec<String> = ids("order").into_iter().filter(|id| !skip.contains(id)).collect();
-        let devs: Vec<(String, effects::ClLayout)> = order
+        use crate::lcfx::SyncDev;
+        let devs: Vec<(String, SyncDev)> = order
             .iter()
             .filter_map(|id| {
-                let tg = targets.iter().find(|t| t.kind == "wireless" && &t.id == id)?;
-                let l = tg.cl.filter(|l| l.led_count() == tg.zones.iter().sum::<usize>())?;
-                Some((id.clone(), l))
+                if let Some(aio) = id.strip_suffix("#pump") {
+                    let tg = targets.iter().find(|t| t.id == aio && t.kind == "wireless")?;
+                    return tg.cl.filter(|l| l.pump).map(|_| (id.clone(), SyncDev::PumpOf(aio.to_string())));
+                }
+                let tg = targets.iter().find(|t| &t.id == id)?;
+                let dev = match tg.kind {
+                    "wireless" => SyncDev::Cl(tg.cl.filter(|l| l.led_count() == tg.zones.iter().sum::<usize>())?),
+                    "openrgb" | "ledring" => SyncDev::Strip(tg.zones.iter().map(|&n| (n, 0)).collect()),
+                    "nzxt" => SyncDev::Strip(tg.zones.iter().enumerate().map(|(i, &n)| (n, tg.rows.get(i).copied().unwrap_or(0))).collect()),
+                    _ => return None,
+                };
+                Some((id.clone(), dev))
             })
             .collect();
-        let key = spec_key(&json!([sync, devs.iter().map(|d| (d.0.clone(), d.1.pump, d.1.fans)).collect::<Vec<_>>()]));
+        // keep the streamed devices on the clock the wireless ones play from
+        if let Some(w) = self.wireless.lock().clone() {
+            if let Ok(Some((ticks, at))) = w.read_rgb_clock() {
+                *self.sync_clock.lock() = (ticks as u64, at);
+            }
+        }
+        let key = spec_key(&json!([sync, devs.iter().map(|d| (d.0.clone(), format!("{:?}", d.1))).collect::<Vec<_>>()]));
         let mut cache = self.sync_cache.lock();
         if cache.as_ref().map(|c| c.0 != key).unwrap_or(true) {
             *cache = Some((key.clone(), crate::lcfx::sync_plan(sync, &devs)));
         }
         cache.as_ref().unwrap().1.iter().map(|(id, f, h)| (id.clone(), (f.clone(), *h as i64, format!("sync:{key}")))).collect()
+    }
+
+    /// A streamed device's colours now, when it runs the device-order effect.
+    fn sync_live(&self, id: &str) -> Option<Vec<Rgb>> {
+        let cache = self.sync_cache.lock();
+        let (_, frames, h) = cache.as_ref()?.1.iter().find(|d| d.0 == id)?;
+        let (ticks, at) = *self.sync_clock.lock();
+        let now = ticks.wrapping_add((at.elapsed().as_nanos() / 625_000) as u64);
+        frames.get(crate::lcfx::sync_index(now, *h, frames.len())).cloned()
     }
 
     fn apply_hardware_lighting(&self, targets: &[Target]) {

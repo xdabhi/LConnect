@@ -594,7 +594,7 @@ impl SyncEditor {
             w::form_row(ui, t, "Order", |ui| {
                 ui.vertical(|ui| {
                     if devices.is_empty() {
-                        ui.label(egui::RichText::new("No Lian Li fans or AIO found.").small().color(t.muted));
+                        ui.label(egui::RichText::new("No lighting devices found.").small().color(t.muted));
                     }
                     let mut swap: Option<(usize, usize)> = None;
                     let n = self.order.len();
@@ -670,7 +670,7 @@ impl SyncEditor {
                 ui.set_max_width(420.0);
                 ui.add(
                     egui::Label::new(
-                        egui::RichText::new("While this is on, the ticked devices run this effect and ignore their own. The pump ring is the first part of the AIO.")
+                        egui::RichText::new("While this is on, the ticked devices run this effect and ignore their own. Untick an AIO's pump ring to light it just before its fans. A sleeve set to strips moves strip by strip.")
                             .small()
                             .color(t.muted),
                     )
@@ -797,13 +797,22 @@ impl Lighting {
         }
         targets[0].3 = targets.iter().any(|t| t.3);
         targets[0].2 = all_parts;
-        // Lian Li fans and AIOs can take part in device order
+        // Lian Li fans and AIOs, and what LConnect streams (RAM, ARGB headers, the sleeve),
+        // can take part in device order
         let sync_devices: Vec<(String, String)> = targets
             .iter()
             .zip(&labels)
             .skip(1)
-            .filter(|(t, _)| t.2.iter().any(|p| p == "hub" || p == "pump") && sh.devices().iter().any(|d| d.s("id") == Some(&t.0) && d.s("type") == Some("wireless")))
-            .map(|(t, l)| (t.0.clone(), l.split("  ·  ").next().unwrap_or(l).to_string()))
+            .filter(|(t, _)| sh.devices().iter().any(|d| d.s("id") == Some(&t.0) && matches!(d.s("type"), Some("wireless" | "openrgb" | "nzxt" | "ledring"))))
+            .flat_map(|(t, l)| {
+                let name = l.split("  ·  ").next().unwrap_or(l).to_string();
+                let mut v = vec![(t.0.clone(), if t.2.iter().any(|p| p == "pump") { format!("{name}: fans") } else { name.clone() })];
+                // an AIO's pump ring can take its own place in the order
+                if t.2.iter().any(|p| p == "pump") {
+                    v.push((format!("{}#pump", t.0), format!("{name}: pump ring")));
+                }
+                v
+            })
             .collect();
         let sync_on = sh.cfg.get("sync").is_some_and(|s| config::truthy(s.get("enabled")));
         labels.push(format!("Device order (sync){}", if sync_on { "  ·  on" } else { "" }));

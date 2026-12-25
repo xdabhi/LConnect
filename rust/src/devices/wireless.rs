@@ -771,6 +771,28 @@ impl WirelessController {
     /// fans' firmware drops into a fallback of its own now and then (sgtaziz/lian-li-linux,
     /// clock_sync.rs). Bytes 14-63 carry the vendor's 0x14 filler: fans that read a
     /// receiver slot or channel from there must not get real values.
+    /// The dongle's RGB playback clock (ticks of 0.625 ms) and when it was read. The
+    /// devices pick each frame of an uploaded effect from this clock, so LConnect can
+    /// show a streamed device's frames in step with them. The GET_MAC reply carries it
+    /// after the master address (as in sgtaziz/lian-li-linux's read_rgb_clock).
+    pub fn read_rgb_clock(&self) -> UsbResult<Option<(u32, Instant)>> {
+        let (master, channel) = {
+            let st = self.state.lock();
+            (st.master_mac, st.channel)
+        };
+        if master == [0; 6] || !(1..=39).contains(&channel) {
+            return Ok(None);
+        }
+        let _g = self.tx.lock();
+        self.tx.flush();
+        let mut cmd = vec![USB_CMD_GET_MAC, channel];
+        cmd.resize(64, 0);
+        self.tx.write(&cmd, 1000)?;
+        let r = self.tx.read(64, 500)?;
+        let at = Instant::now();
+        Ok(r.filter(|r| r.len() >= 11 && r[0] == USB_CMD_GET_MAC && r[1..7] == master).map(|r| (u32::from_be_bytes([r[7], r[8], r[9], r[10]]), at)))
+    }
+
     pub fn send_clock_sync(&self) -> UsbResult<()> {
         let (master, channel) = {
             let st = self.state.lock();
