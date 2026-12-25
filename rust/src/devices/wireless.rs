@@ -771,10 +771,12 @@ impl WirelessController {
     /// fans' firmware drops into a fallback of its own now and then (sgtaziz/lian-li-linux,
     /// clock_sync.rs). Bytes 14-63 carry the vendor's 0x14 filler: fans that read a
     /// receiver slot or channel from there must not get real values.
-    /// The dongle's RGB playback clock (ticks of 0.625 ms) and when it was read. The
+    /// Not used for now: on Alpha's PC fan groups lost their effect after these
+    /// queries. The dongle's RGB playback clock (ticks of 0.625 ms) and when it was read. The
     /// devices pick each frame of an uploaded effect from this clock, so LConnect can
     /// show a streamed device's frames in step with them. The GET_MAC reply carries it
     /// after the master address (as in sgtaziz/lian-li-linux's read_rgb_clock).
+    #[allow(dead_code)]
     pub fn read_rgb_clock(&self) -> UsbResult<Option<(u32, Instant)>> {
         let (master, channel) = {
             let st = self.state.lock();
@@ -867,6 +869,15 @@ impl WirelessController {
             }
         }
         let packets = rgb_upload_packets(&dev.mac, &self.master_mac(), frames, hundredths).map_err(anyhow::Error::msg)?;
+        // Give the previous device's upload time to land before the next one starts:
+        // back-to-back uploads (Device order sends one to every group at once) were
+        // being missed by some groups.
+        if let Some((last, op, at)) = *self.last_frame.lock() {
+            if op == RF_SET_RGB && last != dev.mac {
+                let wait = Duration::from_millis(250).saturating_sub(at.elapsed());
+                std::thread::sleep(wait);
+            }
+        }
         // Keep the whole upload together: a fan-speed frame from the cooling loop
         // landing between its packets can make the device drop the upload.
         let _whole = self.tx.lock();

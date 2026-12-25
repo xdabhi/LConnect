@@ -72,9 +72,11 @@ pub struct Service {
     light_confirm: Mutex<BTreeMap<String, (bool, u32, String)>>,
     /// Device sequencing: (settings key, each device's frames and interval).
     sync_cache: Mutex<Option<SyncPlan>>,
-    /// The dongle's RGB clock: (ticks of 0.625 ms, when read).
+    /// The clock streamed sync devices are shown from: (ticks of 0.625 ms, when).
+    /// LConnect no longer queries the dongle for its clock: those queries were
+    /// followed by fan groups dropping their effect, so this runs from LConnect's
+    /// own start and streamed devices are only roughly in step with the fans.
     sync_clock: Mutex<(u64, Instant)>,
-    sync_clock_read: Mutex<Option<Instant>>,
     screen_frames: Mutex<BTreeMap<String, f64>>,
     threads: Mutex<Vec<JoinHandle<()>>>,
     stop: Mutex<bool>,
@@ -111,7 +113,6 @@ impl Service {
             light_confirm: Mutex::new(BTreeMap::new()),
             sync_cache: Mutex::new(None),
             sync_clock: Mutex::new((0, Instant::now())),
-            sync_clock_read: Mutex::new(None),
             screen_frames: Mutex::new(BTreeMap::new()),
             threads: Mutex::new(Vec::new()),
             stop: Mutex::new(false),
@@ -478,6 +479,11 @@ impl Service {
                 let name = info["name"].as_str().unwrap_or("").to_string();
                 info["type"] = json!("wireless");
                 info["display"] = json!(display(&id, &name));
+                // whether the device shows the effect LConnect last uploaded
+                if let Some(c) = self.light_confirm.lock().get(&id) {
+                    info["light_confirmed"] = json!(c.0);
+                    info["light_tries"] = json!(c.1);
+                }
                 info["cooling"] = cooling.get(&id).cloned().unwrap_or(Value::Null);
                 out.push(info);
             }
@@ -777,7 +783,7 @@ impl Service {
         let frame = Duration::from_secs_f64(1.0 / STREAM_FPS);
         while !self.stopped() {
             // Check again every second while a wireless upload hasn't shown up on its device.
-            let recheck = if self.light_confirm.lock().values().any(|c| !c.0 && c.1 < 5) { Duration::from_secs(1) } else { Duration::from_secs(5) };
+            let recheck = if self.light_confirm.lock().values().any(|c| !c.0) { Duration::from_secs(1) } else { Duration::from_secs(5) };
             let force = self.light_dirty.load(Ordering::SeqCst) || targets.is_empty() || last_static.map(|t| t.elapsed() > recheck).unwrap_or(true);
             if force {
                 self.light_dirty.store(false, Ordering::SeqCst);
@@ -859,12 +865,12 @@ impl Service {
             }
             return false;
         }
-        if entry.1 >= 5 {
-            return false;
-        }
-        if at.elapsed() > Duration::from_secs(2) {
+        // every 2 s for the first five tries, then every 10 s until it takes: a group
+        // that missed every try would otherwise keep its old effect for good
+        let wait = if entry.1 < 5 { 2 } else { 10 };
+        if at.elapsed() > Duration::from_secs(wait) {
             entry.1 += 1;
-            log::info!("{id} hasn't taken the new effect yet; sending it again ({}/5)", entry.1);
+            log::info!("{id} hasn't taken the new effect yet; sending it again (try {})", entry.1);
             return true;
         }
         false
@@ -915,31 +921,9 @@ impl Service {
         frames.get(crate::lcfx::sync_index(now, *h, frames.len())).cloned()
     }
 
-    /// Read the dongle's RGB clock for the streamed devices on the sync line. Only
-    /// when no upload is under way or waiting to be confirmed, and at most every 30 s:
-    /// the query goes through the same dongle, and sent between uploads it made
-    /// devices miss their new effect and take it only on a later resend.
-    fn refresh_sync_clock(&self, synced: &BTreeMap<String, (Vec<Vec<Rgb>>, i64, String)>, uploaded: bool) {
-        if synced.is_empty() || uploaded {
-            return;
-        }
-        let pending = self.light_confirm.lock().iter().any(|(id, c)| synced.contains_key(id) && !c.0);
-        let due = self.sync_clock_read.lock().map(|t| t.elapsed() > Duration::from_secs(30)).unwrap_or(true);
-        if pending || !due {
-            return;
-        }
-        if let Some(w) = self.wireless.lock().clone() {
-            *self.sync_clock_read.lock() = Some(Instant::now());
-            if let Ok(Some((ticks, at))) = w.read_rgb_clock() {
-                *self.sync_clock.lock() = (ticks as u64, at);
-            }
-        }
-    }
-
     fn apply_hardware_lighting(&self, targets: &[Target]) {
         let wireless = self.wireless.lock().clone();
         let synced = self.sync_frames(targets);
-        let mut uploaded = false;
         for tg in targets {
             if tg.kind != "wireless" && tg.kind != "h2ring" {
                 continue;
@@ -1013,7 +997,6 @@ impl Service {
                     Ok(())
                 }
             })();
-            uploaded = true;
             match res {
                 Ok(()) => {
                     if tg.kind == "wireless" {
@@ -1031,7 +1014,6 @@ impl Service {
                 }
             }
         }
-        self.refresh_sync_clock(&synced, uploaded);
     }
 
     // ------------------------------------------------------------------

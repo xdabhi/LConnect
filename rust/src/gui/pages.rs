@@ -614,6 +614,12 @@ impl SyncEditor {
                             if ui.add_enabled(i + 1 < n, egui::Button::new("↓")).on_hover_text("Later in the order").clicked() {
                                 swap = Some((i, i + 1));
                             }
+                            let dev = sh.devices().into_iter().find(|d| d.s("id") == Some(id.as_str()));
+                            if let Some(d) = dev.filter(|d| d.get("light_confirmed") == Some(&json!(false))) {
+                                let tries = d.get("light_tries").and_then(|v| v.as_u64()).unwrap_or(0);
+                                ui.label(egui::RichText::new(format!("not taken yet (try {tries})")).small().color(t.muted))
+                                    .on_hover_text("LConnect keeps sending the effect until this group shows it");
+                            }
                             let mut rev = self.reverse.contains(id);
                             if ui.checkbox(&mut rev, "Reverse").on_hover_text("Run the effect through this device the other way").changed() {
                                 self.reverse.retain(|x| x != id);
