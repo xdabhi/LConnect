@@ -74,6 +74,7 @@ pub struct Service {
     sync_cache: Mutex<Option<SyncPlan>>,
     /// The dongle's RGB clock: (ticks of 0.625 ms, when read).
     sync_clock: Mutex<(u64, Instant)>,
+    sync_clock_read: Mutex<Option<Instant>>,
     screen_frames: Mutex<BTreeMap<String, f64>>,
     threads: Mutex<Vec<JoinHandle<()>>>,
     stop: Mutex<bool>,
@@ -110,6 +111,7 @@ impl Service {
             light_confirm: Mutex::new(BTreeMap::new()),
             sync_cache: Mutex::new(None),
             sync_clock: Mutex::new((0, Instant::now())),
+            sync_clock_read: Mutex::new(None),
             screen_frames: Mutex::new(BTreeMap::new()),
             threads: Mutex::new(Vec::new()),
             stop: Mutex::new(false),
@@ -896,12 +898,6 @@ impl Service {
                 Some((id.clone(), dev))
             })
             .collect();
-        // keep the streamed devices on the clock the wireless ones play from
-        if let Some(w) = self.wireless.lock().clone() {
-            if let Ok(Some((ticks, at))) = w.read_rgb_clock() {
-                *self.sync_clock.lock() = (ticks as u64, at);
-            }
-        }
         let key = spec_key(&json!([sync, devs.iter().map(|d| (d.0.clone(), format!("{:?}", d.1))).collect::<Vec<_>>()]));
         let mut cache = self.sync_cache.lock();
         if cache.as_ref().map(|c| c.0 != key).unwrap_or(true) {
@@ -919,9 +915,31 @@ impl Service {
         frames.get(crate::lcfx::sync_index(now, *h, frames.len())).cloned()
     }
 
+    /// Read the dongle's RGB clock for the streamed devices on the sync line. Only
+    /// when no upload is under way or waiting to be confirmed, and at most every 30 s:
+    /// the query goes through the same dongle, and sent between uploads it made
+    /// devices miss their new effect and take it only on a later resend.
+    fn refresh_sync_clock(&self, synced: &BTreeMap<String, (Vec<Vec<Rgb>>, i64, String)>, uploaded: bool) {
+        if synced.is_empty() || uploaded {
+            return;
+        }
+        let pending = self.light_confirm.lock().iter().any(|(id, c)| synced.contains_key(id) && !c.0);
+        let due = self.sync_clock_read.lock().map(|t| t.elapsed() > Duration::from_secs(30)).unwrap_or(true);
+        if pending || !due {
+            return;
+        }
+        if let Some(w) = self.wireless.lock().clone() {
+            *self.sync_clock_read.lock() = Some(Instant::now());
+            if let Ok(Some((ticks, at))) = w.read_rgb_clock() {
+                *self.sync_clock.lock() = (ticks as u64, at);
+            }
+        }
+    }
+
     fn apply_hardware_lighting(&self, targets: &[Target]) {
         let wireless = self.wireless.lock().clone();
         let synced = self.sync_frames(targets);
+        let mut uploaded = false;
         for tg in targets {
             if tg.kind != "wireless" && tg.kind != "h2ring" {
                 continue;
@@ -995,6 +1013,7 @@ impl Service {
                     Ok(())
                 }
             })();
+            uploaded = true;
             match res {
                 Ok(()) => {
                     if tg.kind == "wireless" {
@@ -1012,6 +1031,7 @@ impl Service {
                 }
             }
         }
+        self.refresh_sync_clock(&synced, uploaded);
     }
 
     // ------------------------------------------------------------------
