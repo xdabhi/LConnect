@@ -67,19 +67,54 @@ fn round4(v: f64) -> f64 {
 /// Set when the last Browse found no file chooser to open (Linux, no portal).
 static PICK_NOTE: std::sync::Mutex<Option<&'static str>> = std::sync::Mutex::new(None);
 
-fn pick_file(title: &str, filters: &[(&str, &[&str])]) -> Option<String> {
-    let mut d = rfd::FileDialog::new().set_title(title);
-    d = d.set_directory(crate::config::home());
-    for (name, exts) in filters {
-        d = d.add_filter(*name, exts);
+/// Browse runs the file chooser on its own thread, so the window keeps drawing (and
+/// the desktop doesn't call it frozen) while the chooser is open.
+/// (which Browse asked, its answer once the chooser has closed)
+static PICKING: std::sync::Mutex<Option<(&'static str, Option<Option<String>>)>> = std::sync::Mutex::new(None);
+
+/// Open the file chooser for `key` unless one is already open.
+fn pick_file(key: &'static str, title: &str, filters: &[(&str, &[&str])]) {
+    let mut picking = PICKING.lock().unwrap();
+    if picking.as_ref().is_some_and(|p| p.1.is_none()) {
+        return; // one is open already
     }
-    let asked = std::time::Instant::now();
-    let picked = d.pick_file().map(|p| p.display().to_string());
-    // On Linux the dialog comes from the desktop's file-chooser portal. With none
-    // running it returns at once with nothing: say so instead of doing nothing.
-    let none_shown = cfg!(target_os = "linux") && picked.is_none() && asked.elapsed() < std::time::Duration::from_millis(400);
-    *PICK_NOTE.lock().unwrap() = none_shown.then_some("No file chooser opened: the desktop has no file-chooser portal (on Hyprland, add xdg-desktop-portal-gtk). You can type the file's path instead.");
-    picked
+    *picking = Some((key, None));
+    let title = title.to_string();
+    let filters: Vec<(String, Vec<String>)> = filters.iter().map(|(n, e)| (n.to_string(), e.iter().map(|x| x.to_string()).collect())).collect();
+    std::thread::spawn(move || {
+        let mut d = rfd::FileDialog::new().set_title(&title);
+        d = d.set_directory(crate::config::home());
+        for (name, exts) in &filters {
+            d = d.add_filter(name, exts);
+        }
+        let asked = std::time::Instant::now();
+        let picked = d.pick_file().map(|p| p.display().to_string());
+        // On Linux the chooser comes from the desktop's file-chooser portal. With none
+        // running it returns at once with nothing: say so instead of doing nothing.
+        let none_shown = cfg!(target_os = "linux") && picked.is_none() && asked.elapsed() < std::time::Duration::from_millis(400);
+        *PICK_NOTE.lock().unwrap() = none_shown.then_some("No file chooser opened: the desktop has no file-chooser portal (on Hyprland, add xdg-desktop-portal-gtk). You can type the file's path instead.");
+        if let Some(p) = PICKING.lock().unwrap().as_mut() {
+            p.1 = Some(picked);
+        }
+    });
+}
+
+/// The file chosen for `key`, once its chooser has closed. Keeps the window redrawing
+/// while it is open.
+fn picked_file(ui: &Ui, key: &'static str) -> Option<String> {
+    let mut picking = PICKING.lock().unwrap();
+    match picking.as_ref() {
+        Some((k, None)) if *k == key => {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+            None
+        }
+        Some((k, Some(_))) if *k == key => picking.take().and_then(|p| p.1.flatten()),
+        _ => None,
+    }
+}
+
+fn picking(key: &'static str) -> bool {
+    PICKING.lock().unwrap().as_ref().is_some_and(|p| p.0 == key && p.1.is_none())
 }
 
 fn pick_note(ui: &mut Ui, t: &Tokens) {
@@ -502,11 +537,12 @@ impl LayoutEditor {
     fn side(&mut self, ui: &mut Ui, t: &Tokens, spec: &Value, shown: &[Module]) {
         w::form_row(ui, t, "Background", |ui| {
             ui.add(egui::TextEdit::singleline(&mut self.bg_path).hint_text("Solid colour (no file)").desired_width(ui.available_width() - 170.0));
-            if ui.button("Browse…").clicked() {
-                if let Some(p) = pick_file("Background", &[("Images, GIFs and videos", &["png", "jpg", "jpeg", "webp", "bmp", "gif", "mp4", "mkv", "webm", "mov", "avi", "m4v"])]) {
-                    self.bg_path = p;
-                    self.bg_cache = None;
-                }
+            if ui.add_enabled(!picking("bg"), egui::Button::new("Browse…")).clicked() {
+                pick_file("bg", "Background", &[("Images, GIFs and videos", &["png", "jpg", "jpeg", "webp", "bmp", "gif", "mp4", "mkv", "webm", "mov", "avi", "m4v"])]);
+            }
+            if let Some(p) = picked_file(ui, "bg") {
+                self.bg_path = p;
+                self.bg_cache = None;
             }
             if ui.button("Clear").clicked() {
                 self.bg_path.clear();
@@ -985,15 +1021,16 @@ impl Screens {
                     if file_mode {
                         w::form_row(ui, t, "File", |ui| {
                             ui.add(egui::TextEdit::singleline(&mut self.path).desired_width(ui.available_width() - 90.0));
-                            if ui.button("Browse…").clicked() {
+                            if ui.add_enabled(!picking("media"), egui::Button::new("Browse…")).clicked() {
                                 let filters: &[(&str, &[&str])] = match m.as_str() {
                                     "image" => &[("Images", &["png", "jpg", "jpeg", "webp", "bmp"])],
                                     "gif" => &[("GIF", &["gif"])],
                                     _ => &[("Video", &["mp4", "mkv", "webm", "mov", "avi"])],
                                 };
-                                if let Some(p) = pick_file("Choose file", filters) {
-                                    self.path = p;
-                                }
+                                pick_file("media", "Choose file", filters);
+                            }
+                            if let Some(p) = picked_file(ui, "media") {
+                                self.path = p;
                             }
                         });
                         if PICK_NOTE.lock().unwrap().is_some() {
