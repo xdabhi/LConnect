@@ -220,7 +220,11 @@ impl Mt {
 }
 
 pub fn frame(spec: &Value, t: f64, zones: &[usize]) -> Vec<Rgb> {
-    // an L-Connect effect (CL fans only) on any other device: its closest own effect
+    // an L-Connect effect on RAM, a header or a sleeve: as it runs round the fans
+    if let Some(out) = crate::lcfx::strip_frame(spec, t, zones) {
+        return out;
+    }
+    // one the fans' engine refused: its closest own effect
     let effect = match spec.s("effect") {
         Some(e) if crate::lcfx::is_lc(e) => crate::lcfx::fallback(e),
         e => e.unwrap_or("static"),

@@ -216,6 +216,70 @@ pub fn pump_animation(spec: &Value) -> Option<(Vec<Vec<Rgb>>, u32)> {
     Some((frames, anim.interval_hundredths.max(100)))
 }
 
+/// One loop of an L-Connect effect laid along a line of `steps` lights (8 to 32): the
+/// fans' outer-ring version over steps / 8 fans, read as one track, and its interval.
+/// Cached, as LConnect draws these 25 times a second.
+fn track_animation(spec: &Value, steps: usize) -> Option<std::sync::Arc<(Vec<Vec<Rgb>>, u32)>> {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+    type Cache = Mutex<HashMap<(String, usize), Option<Arc<(Vec<Vec<Rgb>>, u32)>>>>;
+    static CACHE: std::sync::OnceLock<Cache> = std::sync::OnceLock::new();
+    let fans = steps.div_ceil(8).clamp(1, 4);
+    let key = (spec.to_string(), fans);
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(hit) = cache.lock().unwrap().get(&key) {
+        return hit.clone();
+    }
+    let effect = RgbEffect { scope: RgbScope::Outer, ..to_effect(spec, RgbScope::Outer) };
+    let made = cl::render(&[RgbRegionConfig { effect, flip: false }], fans).ok().map(|anim| {
+        let tracks: Vec<Vec<Rgb>> = anim
+            .frames
+            .iter()
+            .map(|f| {
+                // fan k's ring LED 8 + (7 - i) is step i of the loop
+                let mut track = Vec::with_capacity(fans * 8);
+                for chunk in f.chunks(24).take(fans) {
+                    for i in 0..8 {
+                        let c = chunk[15 - i];
+                        track.push((c[0], c[1], c[2]));
+                    }
+                }
+                track
+            })
+            .collect();
+        Arc::new((tracks, anim.interval_hundredths.max(100)))
+    });
+    let mut c = cache.lock().unwrap();
+    if c.len() > 64 {
+        c.clear();
+    }
+    c.insert(key, made.clone());
+    made
+}
+
+/// An L-Connect effect on a device that LConnect streams itself (RAM, an ARGB header,
+/// a sleeve): each zone shows the effect as it runs round the fans' outer rings,
+/// stretched over the zone's LEDs. None when `spec` isn't an L-Connect effect.
+pub fn strip_frame(spec: &Value, t: f64, zones: &[usize]) -> Option<Vec<Rgb>> {
+    let key = spec.s("effect")?;
+    if !MODES.iter().any(|m| m.0 == key) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(zones.iter().sum());
+    for &n in zones {
+        if n == 0 {
+            continue;
+        }
+        let anim = track_animation(spec, n)?;
+        let (tracks, h) = (&anim.0, anim.1);
+        let k = ((t.max(0.0) * 160_000.0 / h as f64) as usize) % tracks.len().max(1);
+        let track = &tracks[k];
+        let m = track.len().max(1);
+        out.extend((0..n).map(|j| track[(j * m / n).min(m - 1)]));
+    }
+    Some(out)
+}
+
 /// L-Connect 3's Sync lighting effects (key, label, engine mode), in L-Connect's order.
 pub const SYNC_MODES: &[(&str, &str, RgbMode)] = &[
     ("lc_rainbow", "Rainbow", RgbMode::Rainbow),
@@ -344,14 +408,16 @@ pub fn sync_plan(sync: &Value, devices: &[(String, SyncDev)]) -> Vec<(String, Ve
                 SyncDev::PumpOf(_) => continue,
                 SyncDev::Cl(l) if l.fans == 0 => pump_animation(&spec),
                 SyncDev::Cl(l) => render(&spec, *l),
-                SyncDev::Strip(z) => {
-                    // LConnect's own version of the effect, LED by LED (or strip by strip)
-                    let mut own = spec.clone();
-                    own["effect"] = Value::from(fallback(key));
-                    let small: Vec<usize> = z.iter().map(|&(n, r)| if r > 0 && r < n { r } else { n }).collect();
-                    let (frames, ms) = effects::loop_frames(&own, &small, 200);
-                    let map = dev.map();
-                    Some((frames.iter().map(|f| map.iter().map(|&i| f.get(i).copied().unwrap_or((0, 0, 0))).collect()).collect(), (ms.max(1) * 160) as u32))
+                SyncDev::Strip(_) => {
+                    // the same L-Connect effect, as it runs round the fans, along the
+                    // device's lights (strip by strip where strips are set)
+                    let steps = dev.steps();
+                    track_animation(&spec, steps).map(|anim| {
+                        let m = anim.0.first().map(|t| t.len()).unwrap_or(1).max(1);
+                        let map = dev.map();
+                        let frames = anim.0.iter().map(|track| map.iter().map(|&i| track[(i * m / steps.max(1)).min(m - 1)]).collect()).collect();
+                        (frames, anim.1)
+                    })
                 }
             };
             if let Some((frames, h)) = anim {
@@ -523,6 +589,25 @@ mod tests {
         assert_eq!(sync_index(0, 6000, 10), 0);
         assert_eq!(sync_index(60, 6000, 10), 1);
         assert_eq!(sync_index(600, 6000, 10), 0);
+    }
+
+    #[test]
+    fn strips_run_the_fans_effects() {
+        // a 12-LED RAM stick and a 12-strip sleeve take L-Connect's Color Cycle in the
+        // picked colours only, and it moves
+        for key in ["lc_color_cycle", "lc_mixing", "lc_meteor", "lc_static", "lc_rainbow"] {
+            let spec = json!({"effect": key, "colors": ["#8a5cff", "#ff2030"], "speed": 50, "brightness": 100});
+            let a = strip_frame(&spec, 0.0, &[12]).unwrap();
+            assert_eq!(a.len(), 12, "{key}");
+            assert_eq!(strip_frame(&spec, 1.3, &[12, 0, 96]).unwrap().len(), 108);
+        }
+        let spec = json!({"effect": "lc_color_cycle", "colors": ["#8a5cff", "#ff2030"], "speed": 50, "brightness": 100});
+        let frames: Vec<_> = (0..40).map(|i| strip_frame(&spec, i as f64 * 0.1, &[12]).unwrap()).collect();
+        assert!(frames.iter().any(|f| f != &frames[0]));
+        for f in &frames {
+            assert!(f.iter().all(|&c| c == (137, 91, 254) || c == (254, 31, 47)), "{f:?}");
+        }
+        assert!(strip_frame(&json!({"effect": "breathing"}), 0.0, &[12]).is_none());
     }
 
     #[test]

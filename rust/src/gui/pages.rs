@@ -940,7 +940,8 @@ impl Lighting {
                     }
                     // CL fans run L-Connect 3's effects: show a saved LConnect effect as
                     // the L-Connect one it runs as
-                    let lc_part = layout.is_some();
+                    // every device takes L-Connect's effects, so they all match
+                    let lc_part = true;
                     if lc_part && !matches!(self.effect.as_str(), "off" | "none") && !crate::lcfx::is_lc(&self.effect) {
                         self.effect = crate::lcfx::equivalent(&self.effect).to_string();
                     }
