@@ -64,13 +64,28 @@ fn round4(v: f64) -> f64 {
     (v * 10000.0).round() / 10000.0
 }
 
+/// Set when the last Browse found no file chooser to open (Linux, no portal).
+static PICK_NOTE: std::sync::Mutex<Option<&'static str>> = std::sync::Mutex::new(None);
+
 fn pick_file(title: &str, filters: &[(&str, &[&str])]) -> Option<String> {
     let mut d = rfd::FileDialog::new().set_title(title);
     d = d.set_directory(crate::config::home());
     for (name, exts) in filters {
         d = d.add_filter(*name, exts);
     }
-    d.pick_file().map(|p| p.display().to_string())
+    let asked = std::time::Instant::now();
+    let picked = d.pick_file().map(|p| p.display().to_string());
+    // On Linux the dialog comes from the desktop's file-chooser portal. With none
+    // running it returns at once with nothing: say so instead of doing nothing.
+    let none_shown = cfg!(target_os = "linux") && picked.is_none() && asked.elapsed() < std::time::Duration::from_millis(400);
+    *PICK_NOTE.lock().unwrap() = none_shown.then_some("No file chooser opened: the desktop has no file-chooser portal (on Hyprland, add xdg-desktop-portal-gtk). You can type the file's path instead.");
+    picked
+}
+
+fn pick_note(ui: &mut Ui, t: &Tokens) {
+    if let Some(note) = *PICK_NOTE.lock().unwrap() {
+        ui.add(egui::Label::new(egui::RichText::new(note).small().color(t.muted)).wrap());
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -497,6 +512,9 @@ impl LayoutEditor {
                 self.bg_path.clear();
             }
         });
+        if PICK_NOTE.lock().unwrap().is_some() {
+            w::form_row(ui, t, "", |ui| pick_note(ui, t));
+        }
         w::form_row(ui, t, "Darken it", |ui| {
             w::slider(ui, &mut self.bg_dim, 0, 80, "%");
         });
@@ -978,6 +996,9 @@ impl Screens {
                                 }
                             }
                         });
+                        if PICK_NOTE.lock().unwrap().is_some() {
+                            w::form_row(ui, t, "", |ui| pick_note(ui, t));
+                        }
                     }
                     if m == "text" {
                         w::form_row(ui, t, "Text", |ui| {

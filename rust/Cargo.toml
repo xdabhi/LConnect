@@ -29,7 +29,7 @@ anyhow = "1"
 parking_lot = "0.12"
 eframe = { version = "0.31", optional = true, default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
 egui = { version = "0.31", optional = true }
-rfd = { version = "0.15", optional = true, default-features = false, features = ["xdg-portal", "tokio"] }
+rfd = { version = "0.15", optional = true, default-features = false, features = ["xdg-portal", "async-std"] }
 
 [target.'cfg(windows)'.dependencies]
 # libusb is built from source and linked in, so lconnect.exe needs no DLL.
