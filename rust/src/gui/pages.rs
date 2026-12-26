@@ -532,6 +532,8 @@ struct SyncEditor {
     order: Vec<String>,
     skip: Vec<String>,
     reverse: Vec<String>,
+    /// Each device's own brightness in percent, on top of the effect's.
+    dim: serde_json::Map<String, Value>,
     effect: String,
     colors: Vec<String>,
     speed: i64,
@@ -548,6 +550,7 @@ impl SyncEditor {
         self.order = ids("order");
         self.skip = ids("skip");
         self.reverse = ids("reverse");
+        self.dim = s.get("dim").and_then(|d| d.as_object()).cloned().unwrap_or_default();
         self.effect = s.s_or("effect", "lc_meteor").to_string();
         self.colors = s.get("colors").and_then(|c| c.as_array()).map(|a| a.iter().filter_map(|c| c.as_str().map(String::from)).collect()).unwrap_or_default();
         if self.colors.is_empty() {
@@ -571,7 +574,7 @@ impl SyncEditor {
 
     fn spec(&self) -> Value {
         json!({
-            "enabled": self.enabled, "kind": self.kind, "order": self.order, "skip": self.skip, "reverse": self.reverse,
+            "enabled": self.enabled, "kind": self.kind, "order": self.order, "skip": self.skip, "reverse": self.reverse, "dim": self.dim,
             "effect": self.effect, "colors": self.colors, "speed": self.speed, "brightness": self.brightness, "direction": self.direction,
         })
     }
@@ -627,6 +630,14 @@ impl SyncEditor {
                                     self.reverse.push(id.clone());
                                 }
                             }
+                            let mut pct = self.dim.get(id).and_then(|v| v.as_f64()).unwrap_or(100.0) as i64;
+                            if ui.add(egui::DragValue::new(&mut pct).range(0..=100).suffix("%")).on_hover_text("This device's brightness, on top of the effect's (drag or type)").changed() {
+                                if pct >= 100 {
+                                    self.dim.remove(id);
+                                } else {
+                                    self.dim.insert(id.clone(), json!(pct));
+                                }
+                            }
                         });
                     }
                     if let Some((a, b)) = swap {
@@ -676,7 +687,7 @@ impl SyncEditor {
                 ui.set_max_width(420.0);
                 ui.add(
                     egui::Label::new(
-                        egui::RichText::new("While this is on, the ticked devices run this effect and ignore their own. Untick an AIO's pump ring to light it just before its fans. A sleeve set to strips moves strip by strip.")
+                        egui::RichText::new("While this is on, the ticked devices run this effect and ignore their own. The % beside each device dims just that device. Untick an AIO's pump ring to light it just before its fans. A sleeve set to strips moves strip by strip.")
                             .small()
                             .color(t.muted),
                     )
@@ -1007,6 +1018,8 @@ impl Lighting {
                                 self.colors.pop();
                             }
                         });
+                        // fans: L-Connect's five steps; streamed devices take any brightness
+                        let stepped_brightness = layout.is_some();
                         if lc_part {
                             // L-Connect's five speed and brightness steps
                             w::form_row(ui, t, "Speed", |ui| {
@@ -1016,9 +1029,13 @@ impl Lighting {
                                 }
                             });
                             w::form_row(ui, t, "Brightness", |ui| {
-                                let mut lvl = (self.brightness.clamp(0, 100) as f64 / 25.0).round() as i64;
-                                if ui.add(egui::Slider::new(&mut lvl, 0..=4).custom_formatter(|v, _| format!("{}%", v as i64 * 25))).changed() {
-                                    self.brightness = lvl * 25;
+                                if stepped_brightness {
+                                    let mut lvl = (self.brightness.clamp(0, 100) as f64 / 25.0).round() as i64;
+                                    if ui.add(egui::Slider::new(&mut lvl, 0..=4).custom_formatter(|v, _| format!("{}%", v as i64 * 25))).changed() {
+                                        self.brightness = lvl * 25;
+                                    }
+                                } else {
+                                    w::slider(ui, &mut self.brightness, 0, 100, "%");
                                 }
                             });
                         } else {

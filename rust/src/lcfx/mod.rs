@@ -265,6 +265,12 @@ pub fn strip_frame(spec: &Value, t: f64, zones: &[usize]) -> Option<Vec<Rgb>> {
     if !MODES.iter().any(|m| m.0 == key) {
         return None;
     }
+    // Streamed devices take any brightness, not only L-Connect's five steps: draw at
+    // full brightness and scale it down here.
+    let bright = spec.f("brightness").unwrap_or(100.0).clamp(0.0, 100.0) / 100.0;
+    let mut full = spec.clone();
+    full["brightness"] = Value::from(100);
+    let spec = &full;
     let mut out = Vec::with_capacity(zones.iter().sum());
     for &n in zones {
         if n == 0 {
@@ -275,7 +281,7 @@ pub fn strip_frame(spec: &Value, t: f64, zones: &[usize]) -> Option<Vec<Rgb>> {
         let k = ((t.max(0.0) * 160_000.0 / h as f64) as usize) % tracks.len().max(1);
         let track = &tracks[k];
         let m = track.len().max(1);
-        out.extend((0..n).map(|j| track[(j * m / n).min(m - 1)]));
+        out.extend((0..n).map(|j| effects::scale(track[(j * m / n).min(m - 1)], bright)));
     }
     Some(out)
 }
@@ -477,6 +483,25 @@ pub fn sync_plan(sync: &Value, devices: &[(String, SyncDev)]) -> Vec<(String, Ve
             out.push((id.clone(), frames, h));
         }
     }
+    // Each device's own brightness ("dim": {id: percent}), on top of the effect's. An
+    // AIO's pump ring placed by itself has its own ("<id>#pump").
+    let dim = |id: &str| sync.get("dim").and_then(|d| d.get(id)).and_then(|v| v.as_f64()).map(|p| (p / 100.0).clamp(0.0, 1.0));
+    for (id, frames, _) in out.iter_mut() {
+        let own = dim(id);
+        let pump = if devices.iter().any(|d| d.1 == SyncDev::PumpOf(id.clone())) { dim(&format!("{id}#pump")) } else { own };
+        let is_aio = devices.iter().any(|d| &d.0 == id && matches!(d.1, SyncDev::Cl(l) if l.pump));
+        if own.is_none() && pump.is_none() {
+            continue;
+        }
+        for f in frames.iter_mut() {
+            for (i, c) in f.iter_mut().enumerate() {
+                let k = if is_aio && i < 24 { pump } else { own };
+                if let Some(k) = k {
+                    *c = effects::scale(*c, k);
+                }
+            }
+        }
+    }
     // Every wireless device must fit one upload. Halving the frames of one alone would
     // put it out of step, so halve them all together.
     let is_cl = |id: &str| devices.iter().any(|d| d.0 == id && matches!(d.1, SyncDev::Cl(_)));
@@ -586,6 +611,11 @@ mod tests {
         let fan_first = (0..f.len()).find(|&k| f[k][24..].iter().any(|c| c.0 > 200)).unwrap();
         let pump_first = (0..f.len()).find(|&k| f[k][..24].iter().any(|c| c.0 > 200)).unwrap();
         assert!(pump_first > fan_first, "{fan_first} {pump_first}");
+        // a device's own brightness dims only that device
+        let full = sync_plan(&json!({"effect": "lc_static", "colors": ["#ff0000"], "brightness": 100}), &devs[3..5]);
+        let half = sync_plan(&json!({"effect": "lc_static", "colors": ["#ff0000"], "brightness": 100, "dim": {"sleeve": 50}}), &devs[3..5]);
+        assert_eq!(full[0].1[0], half[0].1[0]);
+        assert!(half[1].1[0][0].0 < full[1].1[0][0].0 && half[1].1[0][0].0 > 0);
         assert_eq!(sync_index(0, 6000, 10), 0);
         assert_eq!(sync_index(60, 6000, 10), 1);
         assert_eq!(sync_index(600, 6000, 10), 0);
@@ -608,6 +638,9 @@ mod tests {
             assert!(f.iter().all(|&c| c == (137, 91, 254) || c == (254, 31, 47)), "{f:?}");
         }
         assert!(strip_frame(&json!({"effect": "breathing"}), 0.0, &[12]).is_none());
+        // any brightness, not only L-Connect's steps
+        let dim = strip_frame(&json!({"effect": "lc_static", "colors": ["#ff0000"], "brightness": 10}), 0.0, &[12]).unwrap();
+        assert!(dim[0].0 > 0 && dim[0].0 < 40, "{:?}", dim[0]);
     }
 
     #[test]
